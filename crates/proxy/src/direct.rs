@@ -47,6 +47,7 @@ impl Outbound for Direct {
     }
 
     async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
+        cx.env.reject_directory(dst)?;
         if let Some(policy) = cx.env.mesh_policy(dst) {
             let mut inner = cx.enter(&self.info.name)?;
             inner.reached = cx.reached;
@@ -74,6 +75,7 @@ impl Outbound for Direct {
         cx: &DialCx<'_>,
         hint: &Address,
     ) -> io::Result<Arc<dyn PacketSession>> {
+        cx.env.reject_directory(hint)?;
         let direct = DialCx::new(cx.env, Initiator::Direct, cx.deadline).with_trace(cx.trace());
         let session = DirectPacketSession::associate(
             &direct,

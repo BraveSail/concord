@@ -124,7 +124,9 @@ impl CoreSpec {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let binary = dir.join(name);
         std::fs::write(&binary, &bytes).map_err(|e| e.to_string())?;
+        #[cfg(feature = "upstream-mesh")]
         let library = path.with_file_name(concord_tsnet::LIBRARY_NAME);
+        #[cfg(feature = "upstream-mesh")]
         if kind == Kind::Concord && library.exists() {
             std::fs::copy(&library, dir.join(concord_tsnet::LIBRARY_NAME))
                 .map_err(|e| format!("{}: {e}", library.display()))?;
@@ -733,6 +735,30 @@ mod output_tests {
 mod snapshot_tests {
     use super::CoreSpec;
 
+    #[cfg(not(feature = "upstream-mesh"))]
+    #[test]
+    fn directory_snapshots_never_copy_legacy_mesh_libraries() {
+        let dir = std::env::temp_dir().join(format!("bench-snapshot-{}", std::process::id()));
+        let from = dir.join("source");
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::write(from.join("concord"), b"core").unwrap();
+        let libs = [
+            "concord_tsnet.dll",
+            "libconcord_tsnet.so",
+            "libconcord_tsnet.dylib",
+        ];
+        for lib in libs {
+            std::fs::write(from.join(lib), b"old").unwrap();
+        }
+        let text = format!("v2=concord:{}", from.join("concord").display());
+        let spec = CoreSpec::parse(&text, &dir.join("out"), false).unwrap();
+        for lib in libs {
+            assert!(!spec.binary.with_file_name(lib).exists());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(feature = "upstream-mesh")]
     #[test]
     fn a_concord_core_is_copied_with_the_tailscale_library_beside_it() {
         let dir = std::env::temp_dir().join(format!("bench-snapshot-{}", std::process::id()));

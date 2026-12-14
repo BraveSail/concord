@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase")]
 pub enum MeshNetwork {
     Tailscale,
+    Directory,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -48,6 +49,27 @@ pub enum MeshPath {
 }
 
 dto! {
+    #[derive(Default)]
+    pub struct DirectoryWatchParams{
+        #[serde(flatten)]
+        pub watch:super::WatchOptions,
+    }
+    pub struct DirectoryBindParams {
+        #[serde(default)]
+        pub inactive:bool,
+        pub url: String,
+        pub profile_id:u64,
+        #[serde(default)]
+        pub device_name:String,
+        #[serde(default)]
+        pub device_os:String,
+    }
+    pub struct DirectoryAddressParams {
+        pub addresses:Vec<String>,
+    }
+    pub struct DirectoryStatus {
+        pub status:super::Json,
+    }
     pub struct MeshParams {
         pub network: MeshNetwork,
     }

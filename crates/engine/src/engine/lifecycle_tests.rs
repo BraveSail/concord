@@ -20,7 +20,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{sleep, timeout};
 
-use super::mesh_tests::nameserver;
+use super::test_dns::nameserver;
 use super::tests::{bare_engine, running, socks};
 #[cfg(feature = "mitm")]
 use super::tests::{block_index, unblock_index};
@@ -384,7 +384,7 @@ async fn first_health_check_reaches_a_node_named_through_dns_listen(
         .await
         .unwrap();
     apply(&engine).await;
-    super::mesh_tests::until("the first health check dials the node", || {
+    super::test_dns::until("the first health check dials the node", || {
         reached.load(Ordering::SeqCst) > 0
     })
     .await;

@@ -67,6 +67,7 @@ const LAYERS: &[(&str, Opt, &[&str])] = &[
             "concord-platform",
             "concord-proxy",
             "concord-tsnet",
+            "concord-tls",
         ],
     ),
     (

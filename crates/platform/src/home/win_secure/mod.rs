@@ -514,6 +514,21 @@ pub(super) fn remove_file(base: &Path, names: &[OsString], guard: &Guard) -> io:
     delete_handle(handle.as_raw_handle())
 }
 
+pub(super) fn create_lock(base: &Path, names: &[OsString], guard: &Guard) -> io::Result<()> {
+    let (parents, name) = split_name(names)?;
+    let dir = open_dir(base, parents, true, true, guard)?;
+    let handle = nt_create_relative(
+        &dir,
+        name,
+        FILE_GENERIC_READ | SYNCHRONIZE,
+        FILE_CREATE,
+        FILE_NON_DIRECTORY_FILE,
+        Some(&guard.private_descriptor()?),
+    )?;
+    drop(handle);
+    Ok(())
+}
+
 pub(super) fn touch_file(base: &Path, names: &[OsString], guard: &Guard) -> io::Result<()> {
     let (parents, name) = split_name(names)?;
     let dir = open_dir(base, parents, false, false, guard)?;

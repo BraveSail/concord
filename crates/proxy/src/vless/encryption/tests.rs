@@ -949,3 +949,30 @@ async fn client_write_hello_fixed_inputs_lock_exact_wire_bytes() {
     }
     assert_eq!(*concord_common::sync::lock(&written), expected);
 }
+
+#[tokio::test]
+async fn closed_before_resumption_header_only_invalidates_the_matching_ticket() {
+    for count in [0, 6, 16, 19] {
+        for replace in [false, true] {
+            let client = client("native", "0rtt");
+            let ticket = Ticket {
+                expires: Instant::now() + std::time::Duration::from_secs(120),
+                pfs: [1; 64],
+                bytes: [2; 16],
+            };
+            *concord_common::sync::lock(&client.ticket) = Some(ticket.clone());
+            let (near, mut far) = tokio::io::duplex(64);
+            let mut io = client.handshake(Box::new(near)).await.unwrap();
+            if replace {
+                *concord_common::sync::lock(&client.ticket) = Some(Ticket {
+                    pfs: [5; 64],
+                    ..ticket
+                });
+            }
+            far.write_all(&[0u8; 19][..count]).await.unwrap();
+            far.shutdown().await.unwrap();
+            assert!(io.read_u8().await.is_err());
+            assert_eq!(client.can_resume(), replace, "prefix={count}");
+        }
+    }
+}

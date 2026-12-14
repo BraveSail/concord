@@ -21,6 +21,13 @@ pub enum Reload {
     Started,
 }
 
+fn controller_port(value: &str) -> u16 {
+    value
+        .rsplit_once(':')
+        .and_then(|(_, port)| port.parse().ok())
+        .unwrap_or(0)
+}
+
 fn core_options(options: Options) -> CoreOptions {
     CoreOptions {
         test_url: concord_common::TestUrl::new(&options.test_url),
@@ -66,6 +73,7 @@ impl Control {
             ));
         }
         let started = lock(&self.profile_source).clone();
+        let boot = matches!(reload, Reload::Started) && origin == Origin::Host;
         let source = match reload {
             Reload::Text(text) => ProfileSource::Text(text.into_bytes()),
             Reload::Path(path) => {
@@ -92,6 +100,18 @@ impl Control {
                 None => ProfileSource::Started,
             },
         };
+        let source = if boot {
+            let default = std::env::var("HUB_URL")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .or_else(|| option_env!("HUB_URL").map(str::to_owned));
+            self.engine
+                .standalone_source(source, default)
+                .await
+                .map_err(core_error)?
+        } else {
+            source
+        };
         let profile_error = |failure: Failure| match failure {
             Failure::Open { .. } => ApiError::internal(failure.to_string()),
             Failure::Config(err) => ApiError::invalid_field("profile", err.to_string()),
@@ -109,21 +129,47 @@ impl Control {
         mut params: ConfigApplyParams,
     ) -> Result<ConfigApplyResult, ApiError> {
         let ticket = self.life_ticket()?;
-        let source = match (params.profile.take(), params.overlay.take()) {
-            (Some(profile), overlay) => ProfileSource::Merged {
-                path: profile.path,
-                overlay: overlay
-                    .map(|overlay| overlay.to_string())
-                    .unwrap_or_default(),
-            },
-            (None, Some(_)) => {
+        let source = if let Some(text) = params.directory_yaml.take() {
+            if !self.host_owned()
+                || self.engine.directory().profile_id().is_none()
+                || params.profile.is_some()
+                || params.overlay.is_some()
+            {
                 return Err(ApiError::invalid_field(
-                    "overlay",
-                    "an overlay needs the profile it is applied to",
+                    "directoryYaml",
+                    "requires a bound profile without overlay",
                 ));
             }
-            (None, None) => ProfileSource::Working,
+            if text.len() as u64 > concord_proto::MAX_MESSAGE {
+                return Err(ApiError::invalid_field(
+                    "directoryYaml",
+                    "profile too large",
+                ));
+            }
+            ProfileSource::Text(text.into_bytes())
+        } else {
+            match (params.profile.take(), params.overlay.take()) {
+                (Some(profile), overlay) => ProfileSource::Merged {
+                    path: profile.path,
+                    overlay: overlay
+                        .map(|overlay| overlay.to_string())
+                        .unwrap_or_default(),
+                },
+                (None, Some(_)) => {
+                    return Err(ApiError::invalid_field(
+                        "overlay",
+                        "an overlay needs the profile it is applied to",
+                    ));
+                }
+                (None, None) => ProfileSource::Working,
+            }
         };
+        if params.directory_candidate.is_some() && !self.host_owned() {
+            return Err(ApiError::invalid_field(
+                "directoryCandidate",
+                "requires an embedded host",
+            ));
+        }
         self.config_apply_with(ticket, origin, source, params, core_error, false)
             .await
     }
@@ -141,9 +187,13 @@ impl Control {
         let _answering = self.engine.hold_first_loads();
         let mut host = params.host.unwrap_or_default();
         let host_credential = host.host_credential.take();
+        let directory = concord_engine::DirectorySetup {
+            candidate: params.directory_candidate,
+            controller_port: host.external_controller.as_deref().map(controller_port),
+        };
         let warnings = self
             .engine
-            .setup_with(
+            .setup_directory_with(
                 ticket,
                 origin,
                 SetupRequest {
@@ -153,6 +203,7 @@ impl Control {
                 },
                 host_credential,
                 Some(self.on_committed(ticket, host, loads)),
+                directory,
             )
             .await
             .map_err(error)?;
@@ -162,6 +213,33 @@ impl Control {
     }
 
     /// Settles the commit on its own task, so a request that goes away leaves nothing undone.
+    pub async fn apply_directory_candidate(
+        &self,
+        id: String,
+        content: Vec<u8>,
+    ) -> Result<ConfigApplyResult, ApiError> {
+        if self.host_owned() {
+            return Err(ApiError::unsupported_capability(
+                "standalone",
+                "profile controlled by host",
+            ));
+        }
+        let ticket = self.life_ticket()?;
+        let params = ConfigApplyParams {
+            directory_candidate: Some(id),
+            ..ConfigApplyParams::default()
+        };
+        self.config_apply_with(
+            ticket,
+            Origin::Host,
+            ProfileSource::Text(content),
+            params,
+            core_error,
+            true,
+        )
+        .await
+    }
+
     fn on_committed(&self, ticket: LifeTicket, host: HostSettings, loads: bool) -> OnCommitted {
         let control = self.this.clone();
         Box::new(move |outcome| {
@@ -240,6 +318,7 @@ impl Control {
             lan_allowed_ips: prefixes(params.lan_allowed_ips)?,
             lan_disallowed_ips: prefixes(params.lan_disallowed_ips)?,
             mixed_port: params.mixed_port,
+            controller_port: params.external_controller.as_deref().map(controller_port),
             find_process_mode,
             mode,
             log_level: params.log_level.map(convert::engine_level),

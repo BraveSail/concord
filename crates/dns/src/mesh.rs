@@ -81,8 +81,45 @@ pub(crate) async fn lookup(
 }
 
 impl Resolver {
+    pub(crate) fn ordinary_dns_reply(&self, req: &Message, answer: Message) -> io::Result<Message> {
+        use hickory_proto::rr::RData;
+        let Some(routes) = self.directory() else {
+            return Ok(answer);
+        };
+        let owned = |name: &Name| !name.is_root() && routes.owner(&name.to_ascii()).is_some();
+        let targets_private = answer
+            .answers
+            .iter()
+            .chain(&answer.additionals)
+            .any(|record| {
+                if owned(&record.name) {
+                    return true;
+                }
+                match &record.data {
+                    RData::CNAME(alias) => owned(&alias.0),
+                    RData::SVCB(value) => owned(&value.target_name),
+                    RData::HTTPS(value) => owned(&value.0.target_name),
+                    RData::A(addr) => routes.reverse(addr.0.into()).is_some(),
+                    RData::AAAA(addr) => routes
+                        .reverse(std::net::IpAddr::V6(addr.0).to_canonical())
+                        .is_some(),
+                    _ => false,
+                }
+            });
+        if targets_private || req.queries.iter().any(|q| owned(&q.name)) {
+            return Err(concord_common::mesh::Refused::error(
+                io::ErrorKind::PermissionDenied,
+                "ordinary DNS answer conflicts with directory",
+            ));
+        }
+        Ok(answer)
+    }
+
     pub(crate) async fn mesh_answer(&self, req: &Message) -> Option<io::Result<Message>> {
         let mesh = self.mesh.as_deref()?;
+        if let Some(directory) = mesh.directory() {
+            return self.directory_answer(directory, req).map(Ok);
+        }
         match holder(Some(mesh), &msg::msg_domain(req)).await {
             Ok(Some(mesh)) => Some(ask(mesh, req).await),
             Ok(None) => None,

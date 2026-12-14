@@ -2,6 +2,7 @@
 
 pub mod builtin;
 pub mod crypt;
+pub mod directory;
 pub mod dns;
 pub mod domain;
 pub mod error;

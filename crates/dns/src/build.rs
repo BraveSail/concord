@@ -252,7 +252,7 @@ fn skipper(config: &DnsConfig, rules: &dyn RuleEnv) -> Result<Skipper, DnsError>
 fn enhancer(
     config: &DnsConfig,
     ipv6: bool,
-    stored: bool,
+    deps: &ResolverDeps,
     rules: &dyn RuleEnv,
     previous: Option<&Resolver>,
 ) -> Result<Enhancer, DnsError> {
@@ -261,6 +261,8 @@ fn enhancer(
     }
     // The previous resolver keeps answering until this one is installed: one pool for both,
     // or its later addresses are handed out again here.
+    let directory = deps.mesh.as_ref().is_some_and(|m| m.directory().is_some());
+    let stored = deps.store_fake_ip;
     let pool = |range, old: Option<&Arc<FakeIpPool>>| {
         let new = FakeIpPool::with_size(range, if stored { STORED_SIZE } else { STORE_SIZE })?;
         Ok::<_, DnsError>(match old {
@@ -269,6 +271,14 @@ fn enhancer(
         })
     };
     let mut enhancer = Enhancer::plain(config.use_hosts, ipv6);
+    if directory && config.enhanced_mode != EnhancedMode::FakeIp {
+        let old4 = previous.and_then(|old| old.enhancer.directory4.as_ref());
+        let old6 = previous.and_then(|old| old.enhancer.directory6.as_ref());
+        enhancer.directory4 = config.fake_ip_range.and_then(|r| pool(r, old4).ok());
+        if ipv6 {
+            enhancer.directory6 = config.fake_ip_range6.and_then(|r| pool(r, old6).ok());
+        }
+    }
     match config.enhanced_mode {
         EnhancedMode::Normal => return Ok(enhancer),
         EnhancedMode::RedirHost => enhancer.mode = DnsMode::RedirHost,
@@ -380,7 +390,7 @@ impl Resolver {
 
         let ipv6 = config.ipv6 && deps.ipv6;
         let rules = deps.rules.as_ref();
-        let enhancer = enhancer(config, ipv6, deps.store_fake_ip, rules, previous)?;
+        let enhancer = enhancer(config, ipv6, &deps, rules, previous)?;
         let hosts = Hosts::from_config(hosts, config.enable && config.use_system_hosts)?;
 
         if !config.enable {

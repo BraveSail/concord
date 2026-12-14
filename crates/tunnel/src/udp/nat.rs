@@ -285,6 +285,12 @@ fn prepare_flow_state(
         tracing::debug!("[Metadata PreHandle] error: {err}");
         return None;
     }
+    if handled.directory.is_some() {
+        return Some((handled, None));
+    }
+    if handled.directory_conflict(&runtime.dns) {
+        return None;
+    }
     if let Some(slot) = inner.interceptor.load_full()
         && slot.0.drop_quic(&handled.intercept())
     {
@@ -358,7 +364,7 @@ pub(super) async fn establish(inner: Arc<Inner>, mut init: FlowInit) {
         if !matches!(*read(&init.flow.phase), FlowPhase::Setting) {
             return Ok(());
         }
-        let _ = pre_handle(&mut init.state, &init.runtime.dns);
+        pre_handle(&mut init.state, &init.runtime.dns).map_err(io::Error::other)?;
         connect(&inner, &mut init).await
     };
     let set_up = until_cancelled(&closing, set_up);

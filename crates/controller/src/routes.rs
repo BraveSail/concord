@@ -30,6 +30,8 @@ const DEFAULT_CONNECTIONS_INTERVAL_MS: u64 = 1000;
 pub struct Routes {
     pub control: Arc<Control>,
     pub sessions: Tasks,
+    pub local_controller: bool,
+    pub authenticated_controller: bool,
 }
 
 impl Routes {
@@ -40,6 +42,15 @@ impl Routes {
         match (&method, path.as_slice()) {
             (&Method::GET, []) => {
                 json(&json!({ "hello": self.control.info().server.implementation }))
+            }
+            (&Method::GET, ["mesh", "status"]) => {
+                if !self.authenticated_controller
+                    && !(self.local_controller
+                        && crate::http::local_status_request(request.headers()))
+                {
+                    return crate::http::unauthorized();
+                }
+                json(&self.control.engine().directory().status_json())
             }
             (&Method::GET, ["version"]) => json(&json!({
                 "meta": true,

@@ -27,15 +27,104 @@ pub(crate) struct MeshBinding {
 }
 
 impl MeshBinding {
+    fn enabled(&self) -> bool {
+        self.network != MeshNetwork::Tailscale || self.control.network_id() == "tailscale"
+    }
+
+    fn require(&self) -> Result<(), ApiError> {
+        if self.enabled() {
+            Ok(())
+        } else {
+            Err(ApiError::unavailable(self.target, "network unavailable"))
+        }
+    }
+
     pub(crate) async fn status(&self) -> MeshStatus {
+        if !self.enabled() {
+            return convert::mesh_status(
+                self.network,
+                concord_common::mesh::MeshStatus {
+                    state: concord_common::mesh::MeshState::Stopped,
+                    ..Default::default()
+                },
+            );
+        }
         convert::mesh_status(self.network, self.control.status().await)
     }
 }
 
 impl Control {
+    pub(super) async fn directory_watch(
+        &self,
+        _: DirectoryWatchParams,
+    ) -> Result<Subscription<DirectoryStatus, DirectoryStatus>, ApiError> {
+        self.require_initialized()?;
+        Ok(streams::directory(self.engine.clone()))
+    }
+    pub(super) async fn directory_bind(
+        &self,
+        params: DirectoryBindParams,
+    ) -> Result<DirectoryStatus, ApiError> {
+        self.require_initialized()?;
+        if params.profile_id == 0 {
+            return Err(ApiError::invalid_field(
+                "profileId",
+                "invalid managed profile",
+            ));
+        }
+        let cfg = concord_engine::DirectoryBootstrap {
+            url: params.url,
+            profile_id: params.profile_id,
+            inactive: params.inactive,
+            device_name: params.device_name,
+            device_os: params.device_os,
+            ..Default::default()
+        };
+        self.engine
+            .directory()
+            .bind_source(cfg)
+            .await
+            .map_err(|e| map_control_err("directory.bind", None, e))?;
+        self.directory_status(Empty {}).await
+    }
+    pub(super) async fn directory_unbind(&self, _: Empty) -> Result<DirectoryStatus, ApiError> {
+        self.require_initialized()?;
+        self.engine.directory().unbind().await;
+        self.directory_status(Empty {}).await
+    }
+    pub(super) async fn directory_refresh(&self, _: Empty) -> Result<DirectoryStatus, ApiError> {
+        self.require_initialized()?;
+        self.engine.directory().refresh();
+        self.directory_status(Empty {}).await
+    }
+    pub(super) async fn directory_addresses(
+        &self,
+        params: DirectoryAddressParams,
+    ) -> Result<DirectoryStatus, ApiError> {
+        self.require_initialized()?;
+        let addrs = params
+            .addresses
+            .iter()
+            .map(|a| a.parse::<std::net::IpAddr>())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| ApiError::invalid_field("addresses", "invalid interface address"))?;
+        self.engine.directory().addresses(addrs);
+        self.directory_status(Empty {}).await
+    }
+    pub(super) async fn directory_status(&self, _: Empty) -> Result<DirectoryStatus, ApiError> {
+        self.require_initialized()?;
+        Ok(DirectoryStatus {
+            status: self.engine.directory().status(),
+        })
+    }
+
     fn mesh(&self, network: MeshNetwork) -> MeshBinding {
         let (control, target) = match network {
             MeshNetwork::Tailscale => (self.mesh.clone(), "mesh.tailscale"),
+            MeshNetwork::Directory => (
+                self.engine.directory().clone() as Arc<dyn MeshControl>,
+                "mesh.directory",
+            ),
         };
         MeshBinding {
             network,
@@ -60,6 +149,7 @@ impl Control {
         params: MeshExitNodeParams,
     ) -> Result<Empty, ApiError> {
         let mesh = self.mesh(params.network);
+        mesh.require()?;
         mesh.control
             .set_exit_node(&params.exit_node)
             .await
@@ -69,6 +159,7 @@ impl Control {
 
     pub(super) async fn mesh_logout(&self, params: MeshParams) -> Result<Empty, ApiError> {
         let mesh = self.mesh(params.network);
+        mesh.require()?;
         mesh.control
             .logout()
             .await
@@ -78,6 +169,7 @@ impl Control {
 
     pub(super) async fn mesh_login(&self, params: MeshParams) -> Result<Empty, ApiError> {
         let mesh = self.mesh(params.network);
+        mesh.require()?;
         mesh.control
             .login()
             .await
@@ -98,7 +190,11 @@ impl Control {
         }
         let patience = Duration::from_millis(u64::from(params.timeout_ms)).min(CONTROL_TIMEOUT);
         let deadline = tokio::time::Instant::now() + patience;
-        self.mesh(params.network)
+        let binding = self.mesh(params.network);
+        if !binding.enabled() {
+            return Err(ApiError::unavailable(params.addr, "network unavailable"));
+        }
+        binding
             .control
             .ping(peer, deadline)
             .await

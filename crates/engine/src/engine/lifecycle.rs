@@ -97,7 +97,9 @@ impl Engine {
         // can take the config.
         let teardown = teardown;
         self.watchdog.stop();
+        #[cfg(feature = "upstream-mesh")]
         self.shared.mesh.halt();
+        self.shared.directory.shutdown().await;
         self.set_running(false);
         self.mitm.shutdown().await;
         self.route.watch(false);
@@ -106,6 +108,7 @@ impl Engine {
         if let Some(stopped) = self.dns_server.lock().await.take() {
             stopped.stop().await;
         }
+        #[cfg(feature = "upstream-mesh")]
         self.shared.mesh.drained().await;
         self.shared.geo.close();
         self.shared.rule_providers.store(None);

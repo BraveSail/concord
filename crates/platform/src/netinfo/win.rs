@@ -16,6 +16,7 @@ use crate::InterfaceInfo;
 const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
 
 pub struct Adapter {
+    pub physical: bool,
     pub info: InterfaceInfo,
     pub prefixes: Vec<u8>,
     pub up: bool,
@@ -139,6 +140,8 @@ fn read_adapters(with_loopback: bool) -> Vec<Adapter> {
                     server = node.Next.as_ref();
                 }
                 adapters.push(Adapter {
+                    physical: matches!(adapter.IfType, 6 | 71 | 243 | 244)
+                        && !super::virtual_name(&wide_to_string(adapter.Description)),
                     info: InterfaceInfo {
                         name: wide_to_string(adapter.FriendlyName).into(),
                         index: adapter.Anonymous1.Anonymous.IfIndex,

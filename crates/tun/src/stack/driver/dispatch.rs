@@ -135,6 +135,9 @@ impl<D: Device> Driver<D> {
             self.tcp.icmp_error(view, &mut egress);
             return;
         }
+        if self.options.disable_icmp_forwarding && self.sink.protected_icmp(view.dst) {
+            return;
+        }
         if !self.options.disable_icmp_forwarding {
             let request = view.packet.to_vec();
             let pool = Arc::clone(&self.pool);

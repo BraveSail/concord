@@ -30,6 +30,7 @@ pub struct UpdateRequest {
     pub lan_allowed_ips: Option<Vec<IpCidr>>,
     pub lan_disallowed_ips: Option<Vec<IpCidr>>,
     pub mixed_port: Option<u16>,
+    pub controller_port: Option<u16>,
     pub find_process_mode: Option<FindProcessMode>,
     pub mode: Option<TunnelMode>,
     pub log_level: Option<LogLevel>,
@@ -96,6 +97,7 @@ impl Engine {
         if previous.is_none_or(|previous| !Arc::ptr_eq(&previous, &home)) {
             self.selected_file.close().await;
         }
+        self.shared.directory.initialize(home.clone()).await?;
         self.commit_init_home(home, sdk);
         Ok(())
     }
@@ -218,6 +220,12 @@ impl Engine {
         }
         let engine = Arc::clone(self);
         self.hand_over(async move {
+            if (request.mixed_port.is_some() || request.controller_port.is_some())
+                && let Some(applied) = state.as_ref()
+            {
+                let ports = applied.reserved_ports(request.mixed_port, request.controller_port);
+                engine.shared.directory.ports(ports).await?.publish().await;
+            }
             Ok(engine
                 .commit_update(state, origin, request, on_committed)
                 .await)
@@ -233,6 +241,9 @@ impl Engine {
         on_committed: Option<super::OnCommitted>,
     ) -> u64 {
         let applied = state.as_mut().expect("checked before the hand-over");
+        if let Some(port) = request.controller_port {
+            applied.controller_port = port;
+        }
         let before = self.general_view(applied, 0);
         let general = &mut applied.general;
         if let Some(port) = request.mixed_port {
@@ -428,6 +439,7 @@ impl Engine {
         save: Option<Vec<u8>>,
         host_credential: Option<String>,
         on_committed: Option<super::OnCommitted>,
+        directory_candidate: Option<String>,
     ) -> Result<(), Failure> {
         let crate::apply::Built {
             runtime,
@@ -443,15 +455,26 @@ impl Engine {
         let fell_back = applied.fell_back;
         let mut on_committed = on_committed;
         let committed = async {
+            #[cfg(feature = "upstream-mesh")]
             let mesh = self
                 .plan_mesh_for_setup(applied.mesh.clone())
                 .await
                 .map_err(|concord_mesh::Stale| Failure::core("mesh candidate is stale"))?;
+            let mut directory = self
+                .shared
+                .directory
+                .stage_profile(
+                    applied.reserved_ports(None, None),
+                    directory_candidate.as_deref(),
+                )
+                .await?;
             let next_watchdog = self
                 .is_running()
                 .then(|| self.watchdog_config_for_options(&merged_options, &applied));
             let watchdog = self.watchdog.prepare(next_watchdog);
-            if let Some(bytes) = save {
+            if directory.managed() {
+                directory.commit_files(save.as_deref())?;
+            } else if let Some(bytes) = save {
                 crate::apply::save_profile(&home, bytes).await?;
             }
             let selected = if restore_selections {
@@ -460,7 +483,9 @@ impl Engine {
                 None
             };
             let mut seq = self.intent.lock().await;
+            #[cfg(feature = "upstream-mesh")]
             Self::apply_mesh(mesh);
+            directory.publish().await;
             // The old watchdog goes before the install and the new one starts after it, so
             // neither samples or sheds a runtime it was not configured for.
             self.watchdog.retire(&watchdog);

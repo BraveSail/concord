@@ -117,20 +117,34 @@ impl FakeIpPool {
     }
 
     pub fn lookup(&self, host: &str) -> Option<IpAddr> {
+        self.lookup_if(host, |_| true)
+    }
+
+    pub(crate) fn lookup_if(&self, host: &str, allowed: impl Fn(IpAddr) -> bool) -> Option<IpAddr> {
         let host = ascii_lowercase(host);
         let mut state = lock(&self.state);
-        if let Some(ip) = state.by_host.get(host.as_ref()).copied() {
+        if let Some(ip) = state.by_host.get(host.as_ref()).copied()
+            && allowed(ip)
+        {
             state.by_ip.get(&ip);
             return Some(ip);
         }
-        match state.offset.checked_add(1) {
-            Some(next) if next < self.last => state.offset = next,
-            _ => state.offset = self.first,
+        let mut remaining = self.last - self.first;
+        while remaining > 0 {
+            remaining -= 1;
+            state.offset = match state.offset.checked_add(1) {
+                Some(next) if next < self.last => next,
+                _ => self.first,
+            };
+            let ip = from_bits(state.offset, self.v6);
+            if !allowed(ip) {
+                continue;
+            }
+            insert_mapping(&mut state, ip, Host::from(host.as_ref()));
+            self.mark_changed(&mut state);
+            return Some(ip);
         }
-        let ip = from_bits(state.offset, self.v6);
-        insert_mapping(&mut state, ip, Host::from(host.as_ref()));
-        self.mark_changed(&mut state);
-        Some(ip)
+        None
     }
 
     pub fn look_back(&self, ip: IpAddr) -> Option<String> {

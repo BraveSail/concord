@@ -31,6 +31,29 @@ pub struct TailscaleMesh {
 
 impl MeshConfig {
     pub fn read(map: &Map) -> Result<MeshConfig> {
+        if map.keys().any(|key| {
+            matches!(
+                key.as_str(),
+                "directory-url"
+                    | "directory-proxy"
+                    | "directory-via-proxy"
+                    | "devices"
+                    | "peer-auth"
+                    | "valid-until"
+                    | "directory-resolved"
+                    | "directory-token"
+                    | "relay"
+                    | "derp"
+                    | "proxy"
+                    | "listener"
+                    | "dialer-proxy"
+                    | "directory-id"
+            )
+        }) {
+            return Err(ConfigError::new(
+                "mesh: managed settings require a trusted directory source",
+            ));
+        }
         let mut f = Fields::new(map, "mesh", false);
         let tailscale = match f.sub("tailscale")? {
             Some(mut fields) => TailscaleMesh::read(&mut fields)?,

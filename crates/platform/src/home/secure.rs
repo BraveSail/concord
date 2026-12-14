@@ -442,6 +442,19 @@ pub fn remove_dir_all(base: BorrowedFd<'_>, names: &[OsString]) -> io::Result<()
     Ok(())
 }
 
+pub(super) fn create_lock(
+    base: BorrowedFd<'_>,
+    names: &[OsString],
+    owner: Owner,
+) -> io::Result<()> {
+    let (parents, name) = split_name(names)?;
+    let dir = open_dir(base, parents, Some(owner))?;
+    let file = create_new(dir.as_fd(), name, true)?;
+    fchown(&file, Some(owner.uid), Some(owner.gid))?;
+    super::plain::owner_only(&file)?;
+    Ok(())
+}
+
 pub fn touch_file(base: BorrowedFd<'_>, names: &[OsString], owner: Owner) -> io::Result<()> {
     let (parents, name) = split_name(names)?;
     let dir = open_dir(base, parents, None)?;

@@ -128,6 +128,10 @@ dto! {
 
     #[derive(Default)]
     pub struct ConfigApplyParams {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub directory_candidate: Option<String>,
+        #[serde(default,skip_serializing_if="Option::is_none")]
+        pub directory_yaml: Option<String>,
         /// Absent applies the `config.yaml` already in the home directory.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub profile: Option<ProfileRef>,

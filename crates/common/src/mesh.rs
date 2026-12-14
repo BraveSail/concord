@@ -47,7 +47,8 @@ impl std::error::Error for Refused {}
 
 #[cfg(feature = "io")]
 pub use claims::{
-    MeshClaims, NameClaim, NameClaimOutcome, ask_completed, policy_for, resolve_name_claim,
+    DirectoryRoutes, MeshClaims, NameClaim, NameClaimOutcome, ask_completed, policy_for,
+    resolve_name_claim,
 };
 #[cfg(feature = "io")]
 pub use control::{
@@ -92,7 +93,30 @@ mod claims {
     }
 
     #[async_trait]
+    pub trait DirectoryRoutes: Send + Sync {
+        fn owner(&self, name: &str) -> Option<io::Result<Arc<str>>>;
+        fn reverse(&self, ip: IpAddr) -> Option<io::Result<Arc<str>>>;
+        fn bind(&self, ip: IpAddr, name: &str, owner: &str) -> io::Result<()>;
+        fn service(
+            &self,
+            name: &str,
+            port: u16,
+            network: crate::Network,
+        ) -> io::Result<Arc<dyn crate::Outbound>>;
+        async fn echo(
+            &self,
+            host: &str,
+            address: IpAddr,
+            packet: &[u8],
+            wait: std::time::Duration,
+        ) -> io::Result<()>;
+    }
+
+    #[async_trait]
     pub trait MeshClaims: Send + Sync {
+        fn directory(&self) -> Option<&dyn DirectoryRoutes> {
+            None
+        }
         fn name(&self, host: &str) -> NameClaim;
 
         fn addr(&self, ip: IpAddr) -> Option<Arc<str>>;
@@ -154,6 +178,13 @@ mod claims {
         host: &str,
         timeout: std::time::Duration,
     ) -> NameClaimOutcome {
+        if let Some(directory) = mesh.directory() {
+            return match directory.owner(host) {
+                None => NameClaimOutcome::NotMine,
+                Some(Ok(_)) => NameClaimOutcome::Claimed,
+                Some(Err(_)) => NameClaimOutcome::Withdrawn,
+            };
+        }
         let deadline = tokio::time::Instant::now() + timeout;
         let mut waited_guarded = false;
         loop {
@@ -179,6 +210,13 @@ mod claims {
     /// The policy that carries `peer` when `mesh` holds it.
     pub fn policy_for(mesh: Option<&dyn MeshClaims>, peer: &Address) -> Option<&'static str> {
         let mesh = mesh?;
+        if let Some(directory) = mesh.directory() {
+            return match peer {
+                Address::Socket(addr) => directory.reverse(addr.ip()).is_some(),
+                Address::Domain(host, _) => directory.owner(host).is_some(),
+            }
+            .then_some("MESH");
+        }
         let held = match peer {
             Address::Socket(addr) => mesh.addr(addr.ip()).is_some(),
             Address::Domain(host, _) => mesh.name(host) == NameClaim::Yes,
@@ -277,6 +315,9 @@ mod control {
     /// The host's view of a joined network and the runtime controls on it.
     #[async_trait]
     pub trait MeshControl: Send + Sync {
+        fn network_id(&self) -> &'static str {
+            "tailscale"
+        }
         /// Carries the traffic sampled so far and asks for a new sample, which a later call returns.
         async fn status(&self) -> MeshStatus;
 

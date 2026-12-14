@@ -24,7 +24,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::Semaphore;
 
-use super::mesh_tests::{closing, held_nameserver, nameserver, until};
+use super::test_dns::{closing, held_nameserver, nameserver, until};
 use super::tests::{running, running_as, setup_request};
 use super::*;
 

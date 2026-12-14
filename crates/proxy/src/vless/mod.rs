@@ -1,4 +1,5 @@
 mod encryption;
+pub mod pair;
 mod stream;
 mod vision_io;
 

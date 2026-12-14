@@ -157,7 +157,9 @@ impl Engine {
     /// and the mesh node in service while it has failed.
     pub fn faults(&self) -> Vec<ServiceFault> {
         let mut faults = self.faults.list();
+        #[cfg(feature = "upstream-mesh")]
         faults.extend(self.shared.mesh.error().map(ServiceFault::mesh));
+        faults.extend(self.shared.directory.fault().map(ServiceFault::mesh));
         faults
     }
 

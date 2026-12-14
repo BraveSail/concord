@@ -197,6 +197,12 @@ impl EncryptedRead {
         Ok(())
     }
 
+    fn incomplete_greeting(&mut self) {
+        if matches!(self.state, ReadState::Random | ReadState::Header) {
+            self.invalidate();
+        }
+    }
+
     fn invalidate(&mut self) {
         if let Some((client, pfs)) = self.resume.take() {
             client.invalidate(&pfs);
@@ -237,9 +243,18 @@ impl AsyncRead for EncryptedRead {
                     .get_mut(this.have..this.needed)
                     .ok_or_else(|| invalid("invalid record cursor"))?;
                 let mut read = ReadBuf::new(tail);
-                ready!(Pin::new(&mut this.io).poll_read(cx, &mut read))?;
+                if let Err(error) = ready!(Pin::new(&mut this.io).poll_read(cx, &mut read)) {
+                    if !matches!(
+                        error.kind(),
+                        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                    ) {
+                        this.incomplete_greeting();
+                    }
+                    return Poll::Ready(Err(error));
+                }
                 let n = read.filled().len();
                 if n == 0 {
+                    this.incomplete_greeting();
                     if matches!(this.state, ReadState::Header) && this.have == 0 {
                         return Poll::Ready(Ok(()));
                     }

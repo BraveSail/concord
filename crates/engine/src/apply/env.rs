@@ -1,29 +1,44 @@
 use std::sync::Arc;
 
-use concord_common::mesh::{MeshClaims, StateFile, TAILSCALE};
-use concord_common::{DialEnv, HostResolver, NodeDialer, Outbound, SockOpts};
+#[cfg(feature = "upstream-mesh")]
+use concord_common::Outbound;
+#[cfg(feature = "upstream-mesh")]
+use concord_common::mesh::StateFile;
+use concord_common::mesh::{MeshClaims, TAILSCALE};
+use concord_common::{DialEnv, HostResolver, NodeDialer, SockOpts};
+#[cfg(feature = "upstream-mesh")]
 use concord_config::general::General;
+#[cfg(feature = "upstream-mesh")]
 use concord_config::mesh::TailscaleMesh;
 use concord_config::{ConfigError, Profile};
 use concord_dns::Resolver;
 use concord_group::EnvFactory;
+#[cfg(feature = "upstream-mesh")]
 use concord_mesh::{SUFFIXES_FILE, StagedToken, TailscaleSpec};
+#[cfg(feature = "upstream-mesh")]
 use concord_platform::HomeDir;
+#[cfg(feature = "upstream-mesh")]
 use concord_tls::TrustStore;
 
-use super::{ApplyError, Globals, Shared, sock_opts};
+#[cfg(feature = "upstream-mesh")]
+use super::sock_opts;
+use super::{ApplyError, Globals, Shared};
+#[cfg(feature = "upstream-mesh")]
 use crate::mesh_state::HomeFile;
 
+#[cfg(feature = "upstream-mesh")]
 pub(super) struct StagedMesh {
     token: StagedToken,
     pub(super) outbound: Arc<dyn Outbound>,
 }
 
+#[cfg(feature = "upstream-mesh")]
 pub(super) type StagedClaims = (Option<StagedMesh>, Option<Arc<dyn MeshClaims>>);
 
 /// Validates and stages `mesh.tailscale` claims for the profile being built without disturbing
 /// the active runtime's claims. Tests using `Engine::with_mesh` may stand in when `mesh.tailscale`
 /// is absent and a `TAILSCALE` policy is present.
+#[cfg(feature = "upstream-mesh")]
 pub(super) async fn stage_mesh(
     shared: &Shared,
     home: &Arc<HomeDir>,
@@ -66,6 +81,7 @@ pub(super) async fn stage_mesh(
     Ok((None, shared.test_mesh.clone().filter(|_| carried)))
 }
 
+#[cfg(feature = "upstream-mesh")]
 pub(super) fn mesh_sock_opts(general: &General, ts: &TailscaleMesh) -> SockOpts {
     let mut opts = sock_opts(general);
     if !ts.interface_name.is_empty() {
@@ -77,6 +93,7 @@ pub(super) fn mesh_sock_opts(general: &General, ts: &TailscaleMesh) -> SockOpts 
     opts
 }
 
+#[cfg(feature = "upstream-mesh")]
 pub(super) fn tailscale_spec(
     shared: &Shared,
     home: &Arc<HomeDir>,
@@ -104,6 +121,25 @@ pub(super) fn tailscale_spec(
         mesh: None,
     };
     Ok(Some(staged.token.into_spec(env, opts)))
+}
+
+#[cfg(not(feature = "upstream-mesh"))]
+pub(super) fn directory_claims(
+    shared: &Shared,
+    profile: &Profile,
+) -> Result<Option<Arc<dyn MeshClaims>>, ApplyError> {
+    if profile.mesh.tailscale.is_some() {
+        return Err(ApplyError::Config(ConfigError::new(
+            "mesh.tailscale is unavailable in a directory build",
+        )));
+    }
+    if let Some(test) = &shared.test_mesh
+        && (profile.proxies.iter().any(|p| p.name == TAILSCALE)
+            || profile.groups.iter().any(|g| g.name == TAILSCALE))
+    {
+        return Ok(Some(test.clone()));
+    }
+    Ok(Some(shared.directory.clone()))
 }
 
 pub(super) fn dial_env(

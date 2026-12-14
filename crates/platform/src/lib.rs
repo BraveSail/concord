@@ -67,7 +67,9 @@ pub use mem::{
     available_memory, disable_thp, process_memory_footprint, release_free_memory, resident_memory,
 };
 pub use native::NativePlatform;
-pub use netinfo::{default_interface, interface_addrs, interface_by_name, parse_resolv_conf};
+pub use netinfo::{
+    default_interface, interface_addrs, interface_by_name, parse_resolv_conf, physical_link,
+};
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub use nosplice::SplicePipe;
 pub use observer::SocketObserver;

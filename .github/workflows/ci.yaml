@@ -67,7 +67,7 @@ jobs:
         run: cargo fmt --check
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --exclude concord-tsnet --all-targets --locked -- -D warnings
 
       # The workspace build turns these features on, so only a crate built alone goes without them.
       - name: Clippy crates without their optional features
@@ -77,7 +77,7 @@ jobs:
           done
 
       - name: Check documentation
-        run: cargo doc --workspace --no-deps --locked
+        run: cargo doc --workspace --exclude concord-tsnet --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
 
@@ -120,7 +120,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --exclude concord-tsnet --locked
 
       - name: Test crates without their optional features
         run: |
@@ -128,11 +128,10 @@ jobs:
             cargo test -p "$crate" --no-default-features --locked
           done
 
-      # check-go skips without go, so a job without it fails here instead.
-      - name: Check the Go half of concord-tsnet
+      - name: Check the desktop and Android production graph
         run: |
-          go version
-          cargo run --locked -p xtask -- check-go
+          cargo tree --locked -e normal,build -p concord-desktop -p concord-android > "$RUNNER_TEMP/concord-production.txt"
+          if grep -q 'concord-tsnet' "$RUNNER_TEMP/concord-production.txt"; then exit 1; fi
 
       # They create TUN interfaces, which takes root and a network namespace of their own; one at a time, since the
       # tests of a binary share that namespace's routes and rules.
@@ -203,10 +202,8 @@ jobs:
       - name: Install CA certificates
         uses: ./.github/actions/ca-bundle
 
-      # Elsewhere a Tailscale library that does not build is only a warning; the two release builds fail on it.
       - name: Build release core
         env:
-          CONCORD_TSNET_REQUIRED: 1
           CFLAGS: -DNDEBUG
           CXXFLAGS: -DNDEBUG
         run: cargo build --release --locked -p concord-desktop
@@ -289,10 +286,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --exclude concord-tsnet --all-targets --locked -- -D warnings
 
       - name: Run tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --exclude concord-tsnet --locked
 
   android:
     name: Android (${{ matrix.target }})
@@ -337,7 +334,7 @@ jobs:
 
       - name: Clippy
         run: >-
-          cargo clippy --workspace --all-targets --locked --target ${{ matrix.target }} --
+          cargo clippy --workspace --exclude concord-tsnet --all-targets --locked --target ${{ matrix.target }} --
           -D warnings -A clippy::missing_const_for_thread_local
 
       # The fat-LTO release build takes minutes, so only the main ABI checks its budget on every change;
@@ -349,7 +346,6 @@ jobs:
       - name: Build release libconcord.so
         if: matrix.budget
         env:
-          CONCORD_TSNET_REQUIRED: 1
           CFLAGS: -DNDEBUG
           CXXFLAGS: -DNDEBUG
         run: cargo build --release --locked --target ${{ matrix.target }} -p concord-android
@@ -386,4 +382,4 @@ jobs:
           printf '%s\n' 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --exclude concord-tsnet --all-targets --locked -- -D warnings

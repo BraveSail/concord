@@ -6,9 +6,10 @@ use std::process::ExitCode;
 use serde_json::json;
 
 pub const USAGE: &str = "\
-Usage: concord -t -c <file> [--android]
+Usage: concord -t [-d <directory>] [-f <file>] [--android]
 
-  -c, --config <file>  The Clash profile to check
+  -c, -f, --config <file>  The Clash profile to check
+  -d, --directory <directory>  Check <directory>/config.yaml if no file is given
       --android        Check it as the Android build loads it
 
 Prints {\"warnings\": [{\"level\", \"code\", \"path\", \"message\"}]} when the profile loads,
@@ -24,16 +25,24 @@ pub struct Options {
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, &'static str> {
     let mut config = None;
     let mut android = false;
+    let mut home = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "-c" | "--config" => config = Some(args.next().ok_or("-c needs a value")?),
+            "-d" | "--directory" => {
+                home = Some(std::path::PathBuf::from(
+                    args.next().ok_or("-d needs a value")?,
+                ));
+            }
+            "-c" | "-f" | "--config" => config = Some(args.next().ok_or("-c needs a value")?),
             "--android" => android = true,
             _ => return Err("an argument -t does not take"),
         }
     }
     Ok(Options {
-        config: config.ok_or("-t needs -c <file>")?,
+        config: config
+            .or_else(|| home.map(|p| p.join("config.yaml").to_string_lossy().into_owned()))
+            .ok_or("-t needs -c <file> or -d <directory>")?,
         android,
     })
 }

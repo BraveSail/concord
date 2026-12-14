@@ -7,8 +7,8 @@ use concord_engine::{
     DelayTarget, Engine, GroupView, NodeView, ProxyView, ProxyViews, StatusRanges,
 };
 use concord_proto::types::{
-    ConnectionSnapshot, DelayRunEvent, EngineStatus, GroupInfo, MeshStatus, NodeInfo, ProxyDelta,
-    ProxyGroups, Traffic,
+    ConnectionSnapshot, DelayRunEvent, DirectoryStatus, EngineStatus, GroupInfo, MeshStatus,
+    NodeInfo, ProxyDelta, ProxyGroups, Traffic,
 };
 use futures_util::stream;
 use futures_util::{FutureExt, StreamExt};
@@ -102,6 +102,21 @@ pub fn engine_state(rx: watch::Receiver<EngineStatus>) -> Subscription<EngineSta
         rx.changed().await.ok()?;
         let data = rx.borrow_and_update().clone();
         Some((Delivery::Event { data, dropped: 0 }, rx))
+    });
+    Subscription::new(Some(snapshot), events.boxed())
+}
+
+pub(crate) fn directory(engine: Arc<Engine>) -> Subscription<DirectoryStatus, DirectoryStatus> {
+    let changes = engine.directory().subscribe();
+    let snapshot = DirectoryStatus {
+        status: engine.directory().status(),
+    };
+    let events = stream::unfold((engine, changes), |(engine, mut rx)| async move {
+        rx.changed().await.ok()?;
+        let data = DirectoryStatus {
+            status: engine.directory().status(),
+        };
+        Some((Delivery::Event { data, dropped: 0 }, (engine, rx)))
     });
     Subscription::new(Some(snapshot), events.boxed())
 }

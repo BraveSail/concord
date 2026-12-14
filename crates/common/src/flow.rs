@@ -10,6 +10,10 @@ use crate::packet::{SendFuture, UdpPayload};
 use crate::stream::BoxStream;
 
 pub trait FlowHandler: Send + Sync + 'static {
+    fn protected_icmp(&self, _dst: IpAddr) -> bool {
+        false
+    }
+
     fn handle_tcp(&self, meta: FlowMeta, stream: BoxStream);
 
     /// `reply` is borrowed: a handler clones it only when it keeps a different one.

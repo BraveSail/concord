@@ -128,6 +128,12 @@ impl Client {
         self.handshake_with_cipher(io, aes_gcm_hardware()).await
     }
 
+    pub(super) fn can_resume(&self) -> bool {
+        concord_common::sync::lock(&self.ticket)
+            .as_ref()
+            .is_some_and(|ticket| Instant::now() < ticket.expires)
+    }
+
     fn invalidate(&self, pfs: &[u8; 64]) {
         let mut cache = concord_common::sync::lock(&self.ticket);
         if cache.as_ref().is_some_and(|ticket| &ticket.pfs == pfs) {

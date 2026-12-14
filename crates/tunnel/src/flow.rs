@@ -47,6 +47,7 @@ pub(crate) struct FlowState {
     pub http: Option<Arc<HttpFacts>>,
     /// Every address the rules' lookup gave.
     pub resolved: Vec<IpAddr>,
+    pub directory: Option<(Arc<str>, Arc<str>)>,
     pub mesh_use: MeshUse,
     pub timing: ConnTiming,
     pub dns_queries: Vec<u64>,
@@ -127,6 +128,7 @@ impl FlowState {
             observed: Observed::default(),
             http: None,
             resolved: Vec::new(),
+            directory: None,
             mesh_use: MeshUse::Allowed,
             timing: ConnTiming::start(),
             dns_queries: Vec::new(),
@@ -159,6 +161,20 @@ impl FlowState {
                 cx.admits(&decision.leaf.info().name).map(|()| cx)
             }
         }
+    }
+
+    pub fn directory_conflict(&self, dns: &Resolver) -> bool {
+        let Some(routes) = dns.directory() else {
+            return false;
+        };
+        if self.directory.is_some() {
+            return false;
+        }
+        self.host
+            .iter()
+            .chain(self.sniff_host.iter())
+            .any(|h| routes.owner(h).is_some())
+            || self.dst_ip.is_some_and(|ip| routes.reverse(ip).is_some())
     }
 
     pub fn is_inner(&self) -> bool {
@@ -313,6 +329,40 @@ impl FlowState {
 
 /// `preHandleMetadata`. An error means a fake-ip with no record behind it.
 pub(crate) fn pre_handle(flow: &mut FlowState, dns: &Resolver) -> Result<(), String> {
+    if flow.directory.is_some() {
+        return Ok(());
+    }
+    if let Some(routes) = dns.directory() {
+        let mapped = flow
+            .dst_ip
+            .and_then(|ip| routes.reverse(ip))
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        let host = mapped.as_deref().or_else(|| flow.meta.dst.domain());
+        if let Some(host) = host
+            && let Some(owner) = routes.owner(host)
+        {
+            let owner = owner.map_err(|e| e.to_string())?;
+            if flow.is_inner()
+                || flow.special_proxy.is_some()
+                || flow.mesh_use == MeshUse::Barred
+                || flow
+                    .rule_host()
+                    .is_some_and(|other| !concord_common::mesh::same_name(other, host))
+            {
+                return Err("recursive or conflicting mesh route".into());
+            }
+            let name: Arc<str> = Arc::from(concord_common::mesh::name_key(host).as_ref());
+            flow.host = Some(Host::from(name.as_ref()));
+            flow.directory = Some((name, owner));
+            flow.dst_ip = None;
+            flow.dns_mode = Some(DnsMode::FakeIp);
+            return Ok(());
+        }
+        if mapped.is_some() {
+            return Err("no current mesh owner for mapping".into());
+        }
+    }
     if let (true, None, Some(ip)) = (dns.mapping_enabled(), &flow.host, flow.dst_ip) {
         if let Some((host, query)) = dns.find_answer_by_ip(ip) {
             flow.note_queries(query);

@@ -62,7 +62,7 @@ impl ResolverDeps {
             store_fake_ip: false,
             tasks: self.tasks.clone(),
             scripts: self.scripts.clone(),
-            mesh: None,
+            mesh: self.mesh.clone().filter(|m| m.directory().is_some()),
             own_dialer: self.own_dialer.clone(),
         }
     }
@@ -93,6 +93,10 @@ impl Resolver {
         if let Some(own) = &self.own {
             own.set_ipv6(enabled);
         }
+    }
+
+    pub fn directory(&self) -> Option<&dyn concord_common::mesh::DirectoryRoutes> {
+        self.mesh.as_deref()?.directory()
     }
 
     pub fn mode(&self) -> DnsMode {
@@ -194,7 +198,8 @@ impl Resolver {
         if let Some(answer) = self.mesh_answer(req).await {
             return answer;
         }
-        self.main.exchange(req, initiator).await
+        let answer = self.main.exchange(req, initiator).await?;
+        self.ordinary_dns_reply(req, answer)
     }
 
     pub fn clear_cache(&self) {
@@ -292,6 +297,42 @@ impl Resolver {
     }
 
     async fn lookup_with(
+        &self,
+        host: &str,
+        version: IpVersion,
+        initiator: Initiator,
+        view: View,
+    ) -> io::Result<LookupIps> {
+        if let Some(directory) = self.directory()
+            && (directory.owner(host).is_some()
+                || self.hosts.protected_alias(host, directory)
+                || host
+                    .trim_matches(['[', ']'])
+                    .parse()
+                    .is_ok_and(|ip| directory.reverse(ip).is_some()))
+        {
+            return Err(concord_common::mesh::Refused::error(
+                io::ErrorKind::PermissionDenied,
+                "private name in internal DNS lookup",
+            ));
+        }
+        let found = self.lookup_ordinary(host, version, initiator, view).await?;
+        if let Some(directory) = self.directory()
+            && (directory.owner(host).is_some()
+                || found
+                    .v4
+                    .iter()
+                    .chain(&found.v6)
+                    .any(|ip| directory.reverse(ip.to_canonical()).is_some()))
+        {
+            return Err(concord_common::mesh::Refused::error(
+                io::ErrorKind::PermissionDenied,
+                "ordinary lookup returned a directory destination",
+            ));
+        }
+        Ok(found)
+    }
+    async fn lookup_ordinary(
         &self,
         host: &str,
         version: IpVersion,
@@ -401,9 +442,11 @@ impl HostResolver for Resolver {
         let resp = match self.mesh_answer(&query).await {
             Some(answer) => answer?,
             None => {
-                self.group_for(initiator)
+                let response = self
+                    .group_for(initiator)
                     .exchange(&query, initiator)
-                    .await?
+                    .await?;
+                self.ordinary_dns_reply(&query, response)?
             }
         };
         msg::ech_config_list(&resp)

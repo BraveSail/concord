@@ -102,6 +102,8 @@ async fn run(
     let routes = Arc::new(Routes {
         control,
         sessions: sessions.clone(),
+        local_controller: local.is_some_and(|addr| addr.ip().to_canonical().is_loopback()),
+        authenticated_controller: !settings.secret.is_empty(),
     });
     let secret: Arc<str> = Arc::from(settings.secret.as_str());
     let cors = Arc::new(settings.cors.clone());

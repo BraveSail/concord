@@ -253,16 +253,49 @@ pub(crate) struct Applied {
     pub tun_inet4: Option<Prefix>,
     pub dns_listen: String,
     pub dns_listen_mark: u32,
+    pub controller_port: u16,
     pub store_fake_ip: bool,
     pub sniffing: bool,
     pub fell_back: bool,
     pub inbounds: crate::inbounds::Inbounds,
     pub inbound_tls: Option<Arc<dyn concord_inbound::TlsDialer>>,
+    #[cfg(feature = "upstream-mesh")]
     pub mesh: Option<concord_mesh::TailscaleSpec>,
     pub stop: CancellationToken,
     /// What the listeners' servers keep across reloads; the next config builds from it.
     #[cfg(feature = "server")]
     pub carried: crate::inbounds::Carried,
+}
+impl Applied {
+    pub(crate) fn reserved_ports(
+        &self,
+        mixed: Option<u16>,
+        controller: Option<u16>,
+    ) -> std::collections::BTreeSet<u16> {
+        let g = &self.general;
+        let mut ports: std::collections::BTreeSet<_> = [
+            g.port,
+            g.socks_port,
+            g.redir_port,
+            g.tproxy_port,
+            mixed.unwrap_or(g.mixed_port),
+            controller.unwrap_or(self.controller_port),
+        ]
+        .into_iter()
+        .filter(|p| *p != 0)
+        .collect();
+        for text in [&self.dns_listen, &g.external_controller] {
+            if let Some((_, port)) = text.rsplit_once(':')
+                && let Ok(port) = port.parse::<u16>()
+            {
+                ports.insert(port);
+            }
+        }
+        for l in &self.inbounds.listeners {
+            ports.extend(l.binds.iter().map(std::net::SocketAddr::port));
+        }
+        ports
+    }
 }
 
 /// A built config, not yet in force.
@@ -341,7 +374,9 @@ pub(crate) struct Shared {
     pub android: bool,
     pub proxy_tasks: Arc<crate::proxy_tasks::ProxyTasks>,
     pub scripts: Arc<concord_common::scripts::ScriptSlot>,
+    #[cfg(feature = "upstream-mesh")]
     pub mesh: Arc<concord_mesh::Mesh>,
+    pub directory: Arc<concord_mesh::Directory>,
     pub test_mesh: Option<Arc<dyn MeshClaims>>,
 }
 
@@ -455,22 +490,13 @@ pub(crate) async fn build(
     let trust = shared
         .trust
         .for_custom(profile.tls.custom_certificates.clone());
+    #[cfg(feature = "upstream-mesh")]
     let (staged_mesh, mesh_claims) = stage_mesh(shared, home, &profile, &trust).await?;
+    #[cfg(not(feature = "upstream-mesh"))]
+    let mesh_claims = env::directory_claims(shared, &profile)?;
     let globals = Globals::of(&profile, options, &trust, mesh_claims);
 
-    let store = Arc::new(RuleSetStore::new());
-    let rule_providers = Arc::new(RuleProviders::new(
-        &profile.rule_providers,
-        &store,
-        &shared.geo,
-        home.clone(),
-        shared.fetcher.clone(),
-        shared.events.clone(),
-        shared.route.clone(),
-    )?);
-    if let Some(previous) = shared.rule_providers.load().as_deref() {
-        carry_rule_sets(&rule_providers, previous);
-    }
+    let (store, rule_providers) = rule_provider_inputs(shared, &profile, home)?;
     let env = Arc::new(CompileEnv::new(shared.geo.store.clone(), store.clone()));
     let program = compile_program(shared, &globals, &mut profile, &env).await?;
 
@@ -484,7 +510,10 @@ pub(crate) async fn build(
 
     let sniffer = Arc::new(sniffer_of(&profile.sniffer, rules.as_ref())?);
     let env = dial_env(shared, &globals, &profile, &dns, &opts);
+    #[cfg(feature = "upstream-mesh")]
     let mesh_outbound = staged_mesh.as_ref().map(|staged| staged.outbound.clone());
+    #[cfg(not(feature = "upstream-mesh"))]
+    let mesh_outbound = None;
     let (profile, outbounds) = build_outbounds(
         shared,
         home,
@@ -496,7 +525,9 @@ pub(crate) async fn build(
         options.default_test_url(),
     )
     .await?;
+    #[cfg(feature = "upstream-mesh")]
     let nodes = outbounds.env().nodes.clone();
+    #[cfg(feature = "upstream-mesh")]
     let mesh_spec = tailscale_spec(shared, home, &profile, staged_mesh, &dns, nodes)?;
 
     let warnings = ConfigWarnings::new(&profile, &outbounds);
@@ -533,12 +564,14 @@ pub(crate) async fn build(
             String::new()
         },
         dns_listen_mark: profile.dns.listen_routing_mark,
+        controller_port: 0,
         store_fake_ip: profile.store_fake_ip,
         sniffing: profile.sniffer.enable,
         fell_back: false,
         tun: profile.tun,
         ntp: profile.ntp,
         general: profile.general,
+        #[cfg(feature = "upstream-mesh")]
         mesh: mesh_spec,
         stop: CancellationToken::new(),
         #[cfg(feature = "server")]
@@ -557,6 +590,27 @@ pub(crate) async fn build(
         globals,
         restore_selections: profile.store_selected,
     })
+}
+
+fn rule_provider_inputs(
+    shared: &Shared,
+    profile: &Profile,
+    home: &Arc<HomeDir>,
+) -> Result<(Arc<RuleSetStore>, Arc<RuleProviders>), ApplyError> {
+    let store = Arc::new(RuleSetStore::new());
+    let rule_providers = Arc::new(RuleProviders::new(
+        &profile.rule_providers,
+        &store,
+        &shared.geo,
+        home.clone(),
+        shared.fetcher.clone(),
+        shared.events.clone(),
+        shared.route.clone(),
+    )?);
+    if let Some(previous) = shared.rule_providers.load().as_deref() {
+        carry_rule_sets(&rule_providers, previous);
+    }
+    Ok((store, rule_providers))
 }
 
 #[cfg(feature = "server")]
@@ -717,7 +771,9 @@ fn user_agent(general: &General) -> String {
 
 mod env;
 mod profile;
-use env::{dial_env, stage_mesh, tailscale_spec};
+use env::dial_env;
+#[cfg(feature = "upstream-mesh")]
+use env::{stage_mesh, tailscale_spec};
 pub(crate) use profile::{Source, load, read_profile, save_profile};
 
 #[cfg(test)]

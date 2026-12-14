@@ -12,6 +12,7 @@ mod lan;
     not(test),
     allow(dead_code, reason = "the engine hands it to the network it starts")
 )]
+#[cfg(feature = "upstream-mesh")]
 mod mesh_state;
 #[cfg(feature = "mitm")]
 pub mod mitm_types;
@@ -35,10 +36,11 @@ pub use concord_group::{
     DelayRecord, DelayTarget, GroupView, HealthSnapshot, NodeStateView, NodeView, ProxyView,
     ProxyViews, SelectError, StatusRanges, UrlHealth,
 };
+pub use concord_mesh::directory::Bootstrap as DirectoryBootstrap;
 pub use concord_platform::{CallerScope, HomeDir};
 pub use engine::{
-    Engine, EngineConfig, LifeTicket, MitmService, OnCommitted, Outcome, ProfileFile,
-    ProfileSource, Providers, SetupRequest, TunPatch, UpdateRequest,
+    DirectorySetup, Engine, EngineConfig, LifeTicket, MitmService, OnCommitted, Outcome,
+    ProfileFile, ProfileSource, Providers, SetupRequest, TunPatch, UpdateRequest,
 };
 pub use error::Failure;
 pub use faults::{Service, ServiceFault};

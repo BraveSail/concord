@@ -117,7 +117,7 @@ impl Runtime {
     /// proxy the flow goes through, which is taken as written.
     pub(crate) fn mesh_for(&self, flow: &FlowState) -> Option<&dyn MeshClaims> {
         self.usable_mesh(flow)
-            .filter(|_| flow.special_proxy.is_none())
+            .filter(|mesh| mesh.directory().is_none() && flow.special_proxy.is_none())
             .map(|mesh| mesh.as_ref())
     }
 
@@ -125,7 +125,7 @@ impl Runtime {
     fn usable_mesh(&self, flow: &FlowState) -> Option<&Arc<dyn MeshClaims>> {
         self.mesh
             .as_ref()
-            .filter(|_| flow.mesh_use == MeshUse::Allowed)
+            .filter(|mesh| mesh.directory().is_some() || flow.mesh_use == MeshUse::Allowed)
     }
 
     /// The outbounds' dial environment, resolving without `dns` scripts for the core's own flows.

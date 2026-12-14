@@ -126,7 +126,10 @@ pub async fn run(control: Arc<Control>, options: Options) -> ExitCode {
         None => ExitCode::SUCCESS,
         Some(Ok(home)) => {
             eprintln!("[INFO] started");
-            serve(&control, &options, &home, terminated, hangup).await;
+            tokio::select! {
+                ()=serve(&control,&options,&home,terminated,hangup)=>{},
+                ()=directory_updates(&control)=>{},
+            }
             ExitCode::SUCCESS
         }
         Some(Err(message)) => {
@@ -189,6 +192,25 @@ async fn load(control: &Control, options: &Options, home: &Path) -> Result<(), S
         eprintln!("[WARNING] {}: {}", warning.path, warning.message);
     }
     Ok(())
+}
+
+async fn directory_updates(control: &Control) {
+    let directory = control.engine().directory();
+    let mut changed = directory.subscribe();
+    loop {
+        changed.borrow_and_update();
+        if let Some(candidate) = directory.pending()
+            && candidate.profile_id == 0
+            && let Err(error) = control
+                .apply_directory_candidate(candidate.id, candidate.content.as_bytes().to_vec())
+                .await
+        {
+            eprintln!("[WARNING] directory update rejected: {error}");
+        }
+        if changed.changed().await.is_err() {
+            return;
+        }
+    }
 }
 
 async fn serve(

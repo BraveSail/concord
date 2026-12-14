@@ -225,6 +225,25 @@ impl Hosts {
     /// Mirrors `Hosts.Search`: the value found and whether it has the shape
     /// the caller asked for. `is_domain` asks for an alias, otherwise for
     /// addresses; an alias is followed until the shape matches.
+    pub(crate) fn protected_alias(
+        &self,
+        domain: &str,
+        directory: &dyn concord_common::mesh::DirectoryRoutes,
+    ) -> bool {
+        let mut name = domain;
+        let mut seen = std::collections::HashSet::new();
+        while let Some(record) = self.trie.search(name) {
+            if !record.is_domain || record.script.is_some() || !seen.insert(name) {
+                break;
+            }
+            if directory.owner(&record.domain).is_some() {
+                return true;
+            }
+            name = &record.domain;
+        }
+        false
+    }
+
     pub fn search(&self, domain: &str, is_domain: bool) -> (Option<HostValue>, bool) {
         if let Some(found) = self
             .trie

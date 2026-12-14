@@ -277,6 +277,46 @@ async fn decide(
     live: &LiveOptions,
     touch: Touch,
 ) -> io::Result<Decision> {
+    if let Some((name, owner)) = &flow.directory {
+        let network = runtime
+            .dns
+            .directory()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))?;
+        if flow.is_inner()
+            || flow.special_proxy.is_some()
+            || !matches!(network.owner(name),Some(Ok(current))if &current==owner)
+        {
+            return Err(Refused::error(
+                io::ErrorKind::PermissionDenied,
+                "mesh owner changed or recursive policy",
+            ));
+        }
+        let leaf = network.service(name, flow.port, flow.meta.network)?;
+        if !matches!(network.owner(name),Some(Ok(current))if &current==owner) {
+            return Err(Refused::error(
+                io::ErrorKind::PermissionDenied,
+                "mesh owner changed",
+            ));
+        }
+        let label = leaf.info().name.clone();
+        return Ok(Decision {
+            target: label.to_string(),
+            leaf,
+            chain: Box::new([label]),
+            provider_chain: Box::new([Arc::from("")]),
+            exit_group: None,
+            rule: None,
+            http_pending: false,
+            smart: false,
+            claim: Some(MeshClaim::Name(name.clone())),
+        });
+    }
+    if flow.directory_conflict(&runtime.dns) {
+        return Err(Refused::error(
+            io::ErrorKind::PermissionDenied,
+            "mesh name appeared during ordinary routing",
+        ));
+    }
     let host_key = flow.host.clone();
     let host_key = host_key.as_deref();
     if let Some(name) = flow.special_proxy.clone() {

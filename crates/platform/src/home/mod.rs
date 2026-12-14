@@ -628,6 +628,27 @@ impl HomeDir {
         }
     }
 
+    pub fn lock_private(&self, path: impl AsRef<Path>) -> io::Result<File> {
+        let path = path.as_ref();
+        let create = match self.resolve(path)? {
+            Resolved::Plain(file) => plain::create_new(&file, true).map(drop),
+            #[cfg(unix)]
+            Resolved::Unix { base, names, owner } => secure::create_lock(base, &names, *owner),
+            #[cfg(windows)]
+            Resolved::Windows { base, names, guard } => {
+                win_secure::create_lock(&base, &names, guard)
+            }
+        };
+        if let Err(error) = create
+            && error.kind() != io::ErrorKind::AlreadyExists
+        {
+            return Err(error);
+        }
+        let file = self.open_read(path)?;
+        file.try_lock().map_err(io::Error::from)?;
+        Ok(file)
+    }
+
     pub fn touch(&self, path: impl AsRef<Path>) -> io::Result<()> {
         match self.resolve(path)? {
             Resolved::Plain(confined) => {

@@ -93,6 +93,7 @@ impl Egress {
         peer: SocketAddr,
     ) -> io::Result<Option<Arc<dyn PacketSession>>> {
         let peer = Address::Socket(peer);
+        cx.env.reject_directory(&peer)?;
         let Some(via) = self.via_to(cx, &peer) else {
             return Ok(None);
         };
@@ -117,6 +118,7 @@ impl Egress {
 
     /// A server name goes to `proxy-server-nameserver`, so the dial is tagged as a proxy dial.
     pub(crate) async fn dial(&self, cx: &DialCx<'_>, server: &Address) -> io::Result<BoxStream> {
+        cx.env.reject_directory(server)?;
         if let Some(via) = self.via_to(cx, server) {
             let inner = cx.enter(&self.name)?;
             inner.admits(via)?;
@@ -135,6 +137,7 @@ pub(crate) async fn resolve_server(
     server: &Address,
     version: IpVersion,
 ) -> io::Result<SocketAddr> {
+    cx.env.reject_directory(server)?;
     let resolved = match server {
         Address::Socket(addr) => *addr,
         Address::Domain(host, port) => {

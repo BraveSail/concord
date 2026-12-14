@@ -113,7 +113,39 @@ pub async fn check_config(
     context: LoadContext,
 ) -> Result<Vec<WarningView>, Failure> {
     on_parse_stack(move || {
-        let raw = parse_raw(&read_file(&scope, &path)?).map_err(Failure::Config)?;
+        let bytes = read_file(&scope, &path)?;
+        let mut plain = String::new();
+        if let Ok(text) = std::str::from_utf8(&bytes)
+            && let Ok(mut document) = concord_config::yaml::parse_document_plain(text)
+            && let Some(hub) = document.root.remove("hub")
+        {
+            if context.android
+                || document.root.contains_key("mesh")
+                || document
+                    .anchored
+                    .iter()
+                    .any(|path| path.first().is_some_and(|k| k == "hub"))
+            {
+                return Err(Failure::core("invalid standalone directory bootstrap"));
+            }
+            crate::DirectoryBootstrap::standalone(hub)?;
+            concord_config::yaml::write_map(&mut plain, &document.root);
+            if plain.is_empty() {
+                plain.push_str("{}");
+            }
+        }
+        let raw = parse_raw(if plain.is_empty() {
+            &bytes
+        } else {
+            plain.as_bytes()
+        })
+        .map_err(Failure::Config)?;
+        #[cfg(not(feature = "upstream-mesh"))]
+        if !raw.mesh.is_empty() {
+            return Err(Failure::core(
+                "inline mesh settings are unavailable; use a managed directory",
+            ));
+        }
         let profile = apply::load(raw, &context).map_err(Failure::Config)?;
         Ok(crate::views::warning_views(&profile))
     })

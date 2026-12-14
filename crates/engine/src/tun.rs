@@ -106,8 +106,30 @@ impl FlowHandler for TunFlows {
         self.tunnel.udp_round(round);
     }
 
+    fn protected_icmp(&self, dst: IpAddr) -> bool {
+        self.tunnel
+            .runtime()
+            .is_some_and(|r| r.dns.directory().is_some_and(|d| d.reverse(dst).is_some()))
+    }
+
     #[cfg(any(unix, windows))]
     fn handle_icmp(&self, dst: IpAddr, message: &[u8], answer: IcmpAnswer) -> bool {
+        if let Some(runtime) = self.tunnel.runtime()
+            && let Some(mesh) = runtime.mesh.clone()
+            && let Some(owner) = mesh.directory().and_then(|d| d.reverse(dst))
+        {
+            if let Ok(host) = owner {
+                let bytes = message.to_vec();
+                self.tasks.spawn(async move {
+                    if let Some(directory) = mesh.directory()
+                        && directory.echo(&host, dst, &bytes, PING_WAIT).await.is_ok()
+                    {
+                        answer();
+                    }
+                });
+            }
+            return true;
+        }
         let fake = self
             .tunnel
             .runtime()

@@ -139,11 +139,14 @@ async fn set_up(
     let mut pre_handle_failed = false;
     if let Err(err) = pre_handle(&mut flow, &runtime.dns) {
         tracing::debug!("[Metadata PreHandle] error: {err}");
+        if flow.directory_conflict(&runtime.dns) {
+            return None;
+        }
         pre_handle_failed = true;
     }
 
     let mut head = Vec::new();
-    if runtime.sniffer.enabled() {
+    if flow.directory.is_none() && runtime.sniffer.enabled() {
         let mut target = flow.sniff_target();
         if runtime
             .sniffer
@@ -162,7 +165,14 @@ async fn set_up(
         return None;
     }
 
-    let mut head = match inner.interceptor.load_full() {
+    if flow.directory_conflict(&runtime.dns) {
+        return None;
+    }
+    let mut head = match inner
+        .interceptor
+        .load_full()
+        .filter(|_| flow.directory.is_none())
+    {
         Some(slot) => match slot.0.offer(&flow.intercept(), stream, head).await {
             Offer::Taken => return None,
             Offer::Declined {

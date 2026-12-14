@@ -735,6 +735,61 @@
       }
     },
     {
+      "name": "directory.bind",
+      "kind": "unary",
+      "exec": "serial",
+      "params": {
+        "$ref": "#/$defs/DirectoryBindParams"
+      },
+      "result": {
+        "$ref": "#/$defs/DirectoryStatus"
+      }
+    },
+    {
+      "name": "directory.refresh",
+      "kind": "unary",
+      "exec": "serial",
+      "params": {
+        "$ref": "#/$defs/Empty"
+      },
+      "result": {
+        "$ref": "#/$defs/DirectoryStatus"
+      }
+    },
+    {
+      "name": "directory.addresses",
+      "kind": "unary",
+      "exec": "serial",
+      "params": {
+        "$ref": "#/$defs/DirectoryAddressParams"
+      },
+      "result": {
+        "$ref": "#/$defs/DirectoryStatus"
+      }
+    },
+    {
+      "name": "directory.unbind",
+      "kind": "unary",
+      "exec": "serial",
+      "params": {
+        "$ref": "#/$defs/Empty"
+      },
+      "result": {
+        "$ref": "#/$defs/DirectoryStatus"
+      }
+    },
+    {
+      "name": "directory.status",
+      "kind": "unary",
+      "exec": "concurrent",
+      "params": {
+        "$ref": "#/$defs/Empty"
+      },
+      "result": {
+        "$ref": "#/$defs/DirectoryStatus"
+      }
+    },
+    {
       "name": "mesh.status",
       "kind": "unary",
       "exec": "concurrent",
@@ -743,6 +798,23 @@
       },
       "result": {
         "$ref": "#/$defs/MeshStatus"
+      }
+    },
+    {
+      "name": "directory.watch",
+      "kind": "stream",
+      "exec": "inline",
+      "params": {
+        "$ref": "#/$defs/DirectoryWatchParams"
+      },
+      "snapshot": {
+        "$ref": "#/$defs/DirectoryStatus"
+      },
+      "stream": {
+        "policy": "latest",
+        "event": {
+          "$ref": "#/$defs/DirectoryStatus"
+        }
       }
     },
     {
@@ -1480,6 +1552,18 @@
     "ConfigApplyParams": {
       "type": "object",
       "properties": {
+        "directoryCandidate": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "directoryYaml": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "profile": {
           "anyOf": [
             {
@@ -4875,6 +4959,58 @@
       ],
       "description": "A device the core creates itself, or a descriptor the host opened and\nregistered beforehand."
     },
+    "DirectoryBindParams": {
+      "type": "object",
+      "properties": {
+        "inactive": {
+          "type": "boolean",
+          "default": false
+        },
+        "url": {
+          "type": "string"
+        },
+        "profileId": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "deviceName": {
+          "type": "string",
+          "default": ""
+        },
+        "deviceOs": {
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "url",
+        "profileId"
+      ]
+    },
+    "DirectoryStatus": {
+      "type": "object",
+      "properties": {
+        "status": true
+      },
+      "required": [
+        "status"
+      ]
+    },
+    "DirectoryAddressParams": {
+      "type": "object",
+      "properties": {
+        "addresses": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "addresses"
+      ]
+    },
     "MeshParams": {
       "type": "object",
       "properties": {
@@ -4889,7 +5025,8 @@
     "MeshNetwork": {
       "type": "string",
       "enum": [
-        "tailscale"
+        "tailscale",
+        "directory"
       ],
       "description": "The kind of network a `mesh.*` call is about."
     },
@@ -5109,6 +5246,39 @@
         "rx",
         "tx"
       ]
+    },
+    "DirectoryWatchParams": {
+      "type": "object",
+      "properties": {
+        "credit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Batches the server may send before the next `$/credit`. Default 4."
+        },
+        "maxBatchMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How long a batch may collect events. Default 16."
+        },
+        "maxBatchBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Size at which a batch is sent at once. Default 51200."
+        }
+      },
+      "description": "Options every stream method accepts beside its own parameters."
     },
     "MeshWatchParams": {
       "type": "object",

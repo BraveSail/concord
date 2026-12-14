@@ -42,6 +42,7 @@ mod commit;
 #[cfg(test)]
 pub(crate) mod commit_tests;
 mod connections;
+mod directory;
 #[cfg(test)]
 mod dns_reload_tests;
 mod events;
@@ -50,7 +51,7 @@ mod fetch_tests;
 mod lifecycle;
 #[cfg(test)]
 mod lifecycle_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "upstream-mesh"))]
 mod mesh_tests;
 #[cfg_attr(not(feature = "mitm"), path = "engine/mitm_disabled.rs")]
 mod mitm;
@@ -59,6 +60,8 @@ mod proxies;
 mod reconcile;
 mod resource_ops;
 mod selected_file;
+#[cfg(test)]
+mod test_dns;
 #[cfg(test)]
 pub(crate) mod tests;
 mod tun;
@@ -106,6 +109,12 @@ pub enum ProfileSource {
 pub struct ProfileFile {
     pub(crate) bytes: Vec<u8>,
     home: Arc<HomeDir>,
+}
+
+#[derive(Default)]
+pub struct DirectorySetup {
+    pub candidate: Option<String>,
+    pub controller_port: Option<u16>,
 }
 
 pub struct SetupRequest {
@@ -237,10 +246,19 @@ impl Engine {
         Self::build(config, loopback_enabled, Some(mesh))
     }
 
-    /// The device's mesh controller for `mesh.*` status, watch, and runtime controls.
-    /// Always available: reports `Stopped` when `mesh.tailscale` is not enabled.
+    pub fn directory(&self) -> &Arc<concord_mesh::Directory> {
+        &self.shared.directory
+    }
+
     pub fn mesh_control(&self) -> Arc<dyn MeshControl> {
-        self.shared.mesh.clone()
+        #[cfg(feature = "upstream-mesh")]
+        {
+            self.shared.mesh.clone()
+        }
+        #[cfg(not(feature = "upstream-mesh"))]
+        {
+            self.shared.directory.clone()
+        }
     }
 
     fn build(
@@ -248,14 +266,23 @@ impl Engine {
         loopback_enabled: bool,
         mesh: Option<Arc<dyn MeshClaims>>,
     ) -> Arc<Self> {
-        Self::build_with(config, loopback_enabled, mesh, concord_mesh::Mesh::new)
+        Self::build_with(
+            config,
+            loopback_enabled,
+            mesh,
+            #[cfg(feature = "upstream-mesh")]
+            concord_mesh::Mesh::new,
+        )
     }
 
     pub(crate) fn build_with(
         config: EngineConfig,
         loopback_enabled: bool,
         mesh: Option<Arc<dyn MeshClaims>>,
-        make_mesh: impl FnOnce(Arc<dyn Platform>, Tasks) -> Arc<concord_mesh::Mesh>,
+        #[cfg(feature = "upstream-mesh")] make_mesh: impl FnOnce(
+            Arc<dyn Platform>,
+            Tasks,
+        ) -> Arc<concord_mesh::Mesh>,
     ) -> Arc<Self> {
         let events = config.sink;
         let route = Arc::new(RouteCounters::new(events.clone()));
@@ -304,6 +331,8 @@ impl Engine {
         );
         let trust = TrustCache::new(clock.clone());
         let shared = Shared {
+            directory: concord_mesh::Directory::new(sockets.clone(), own.clone(), config.android),
+            #[cfg(feature = "upstream-mesh")]
             mesh: make_mesh(config.platform.clone(), own.clone()),
             platform: config.platform,
             sockets,
@@ -533,74 +562,16 @@ impl Engine {
         host_credential: Option<String>,
         on_committed: Option<OnCommitted>,
     ) -> Result<Vec<crate::views::WarningView>, Failure> {
-        let (source, read_in) = self.read_source(ticket, request.source).await?;
-        let state = self.admitted(ticket).await?;
-        let mitm_term = self.mitm.snapshot_active()?;
-        let home = Arc::clone(mitm_term.home());
-        if read_in.is_some_and(|read_in| !Arc::ptr_eq(&read_in, &home)) {
-            return Err(Failure::core("the home changed after the profile was read"));
-        }
-        let selections = Arc::new(SelectionStore::new());
-        let standalone = self.profile_controller.load(Ordering::Relaxed);
-        if !standalone {
-            selections.replace_all(request.selected);
-        }
-        let options = self.merge_options(&request.options);
-        let keep_running = standalone && state.is_some();
-        let previous = state.as_ref();
-        let Candidate {
-            mut built,
-            limits: mitm_limits,
-            save,
-            rejected,
-        } = self
-            .candidate(&home, source, &selections, &options, previous, keep_running)
-            .await?;
-        built.restore_selections &= standalone;
-        let host_credential = host_credential.filter(|_| rejected.is_none());
-        built.applied.inbound_tls = reconcile::InboundTls::from_trust(built.trust.clone());
-        if !standalone {
-            let settled = &mut built.warnings.settled;
-            crate::views::host_owns_controller(&mut built.applied.general, settled);
-        }
-        #[cfg(test)]
-        self.pause_after_setup_read().await;
-        let prepared_mitm = self
-            .mitm
-            .prepare_apply(
-                mitm_term,
-                &built.mitm,
-                std::mem::take(&mut built.modules),
-                mitm_limits,
-                built.trust.clone(),
-                self.shared.proxy_tasks.tasks(),
-            )
-            .await?;
-
-        let engine = Arc::clone(self);
-        let returned = built.warnings.read();
-        self.hand_over(async move {
-            let committed = Arc::clone(&engine)
-                .commit_prepared_setup(
-                    state,
-                    home,
-                    origin,
-                    options,
-                    selections,
-                    built,
-                    prepared_mitm,
-                    save,
-                    host_credential,
-                    on_committed,
-                )
-                .await;
-            engine.lifecycle_changed();
-            committed
-        })
-        .await?;
-        rejected.map_or(Ok(returned), Err)
+        self.setup_directory_with(
+            ticket,
+            origin,
+            request,
+            host_credential,
+            on_committed,
+            DirectorySetup::default(),
+        )
+        .await
     }
-
     /// Reads and builds the request's profile in `home`. A core that owns its profile keeps the config it runs over a rejected one, as
     /// mihomo does; a host, or a core running nothing, gets the built-in default.
     async fn candidate(
@@ -683,6 +654,10 @@ impl Engine {
                 return;
             }
             tracing::info!("[DNS] updateDns {value}");
+            engine
+                .shared
+                .directory
+                .notify_network(servers.clone(), false);
             held.system_dns = Some(servers.clone());
             if let Some(runtime) = engine.runtime() {
                 runtime.dns.set_system_servers(servers);
@@ -757,6 +732,9 @@ impl Engine {
     /// so the upstream connections go with the cached answers.
     pub fn network_changed(&self) {
         self.shared.platform.network_changed();
+        self.shared
+            .directory
+            .notify_network(self.shared.platform.system_dns(), true);
         self.reset_resolver_connections();
         self.clear_dns_cache();
         self.mitm.network_changed();

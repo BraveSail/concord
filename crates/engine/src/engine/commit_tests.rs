@@ -511,7 +511,7 @@ async fn a_named_tun_that_does_not_come_up_answers_why_and_stays_off() {
 async fn a_system_dns_update_during_an_install_reaches_the_runtime_it_installs() {
     use concord_common::{HostResolver, Initiator, IpVersion};
     let (stub, asked, server) =
-        super::mesh_tests::udp_dns_stub(std::net::Ipv4Addr::new(192, 0, 2, 53)).await;
+        super::test_dns::udp_dns_stub(std::net::Ipv4Addr::new(192, 0, 2, 53)).await;
     let (engine, _, home) =
         running("dns:\n  enable: true\n  nameserver:\n    - system\nrules:\n  - MATCH,DIRECT\n")
             .await;
@@ -557,7 +557,7 @@ async fn a_system_dns_update_during_an_install_reaches_the_runtime_it_installs()
 async fn a_system_dns_update_before_the_bootstrap_reaches_the_runtime_it_installs() {
     use concord_common::{HostResolver, Initiator, IpVersion};
     let (stub, asked, server) =
-        super::mesh_tests::udp_dns_stub(std::net::Ipv4Addr::new(192, 0, 2, 54)).await;
+        super::test_dns::udp_dns_stub(std::net::Ipv4Addr::new(192, 0, 2, 54)).await;
     let engine = super::tests::bare_engine();
     let home = tempfile::tempdir().unwrap();
     engine

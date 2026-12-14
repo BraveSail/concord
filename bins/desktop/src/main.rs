@@ -45,10 +45,22 @@ fn main() -> ExitCode {
     #[cfg(unix)]
     concord_platform::unblock_control_signals();
     let mut args = std::env::args().skip(1);
-    let Some(first) = args.next() else {
+    let Some(mut first) = args.next() else {
         eprintln!("Arguments error");
         return ExitCode::FAILURE;
     };
+    let mut args = args.collect::<Vec<_>>();
+    if matches!(
+        first.as_str(),
+        "-c" | "-f" | "-d" | "--config" | "--directory"
+    ) {
+        args.insert(0, first);
+        first = if let Some(index) = args.iter().position(|s| s == "-t") {
+            args.remove(index)
+        } else {
+            "run".to_owned()
+        };
+    }
     if concord_platform::is_setuid_elevated() && (first == "-t" || first == "run") {
         eprintln!("[ERROR] standalone modes are disabled when running setuid");
         return ExitCode::FAILURE;

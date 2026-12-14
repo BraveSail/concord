@@ -33,6 +33,9 @@ pub enum Verdict {
 }
 
 pub trait FlowSink: Send + Sync + 'static {
+    fn protected_icmp(&self, _dst: IpAddr) -> bool {
+        false
+    }
     fn judge(&self, _flow: &FlowKey, _first: &[u8]) -> Verdict {
         Verdict::Accept
     }
@@ -107,6 +110,9 @@ impl FlowSink for HandlerSink {
             .handle_udp(flow, UdpPayload::Borrowed(payload), reply);
     }
 
+    fn protected_icmp(&self, dst: IpAddr) -> bool {
+        self.handler.protected_icmp(dst)
+    }
     fn icmp(&self, dst: IpAddr, message: &[u8], answer: IcmpAnswer) -> bool {
         let _owner = self.tasks.enter();
         self.handler.handle_icmp(dst, message, answer)

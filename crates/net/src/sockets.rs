@@ -38,6 +38,8 @@ pub struct Sockets {
     platform: Arc<dyn Platform>,
     held: Arc<Held>,
     auto_detect_interface: AtomicBool,
+    strict: bool,
+    protected_by_vpn: bool,
     ip4p: AtomicBool,
 }
 
@@ -62,7 +64,17 @@ impl Sockets {
             platform,
             held: Arc::default(),
             auto_detect_interface: AtomicBool::new(false),
+            strict: false,
+            protected_by_vpn: false,
             ip4p: AtomicBool::new(false),
+        }
+    }
+
+    pub fn underlay(platform: Arc<dyn Platform>, protected_by_vpn: bool) -> Self {
+        Self {
+            strict: true,
+            protected_by_vpn,
+            ..Self::new(platform)
         }
     }
 
@@ -126,10 +138,13 @@ impl Sockets {
         tokio::time::timeout(wait, async {
             loop {
                 let len = socket.recv(&mut buf).await?;
-                if buf
-                    .get(..len)
-                    .is_some_and(|reply| echo.is_answered_by(reply, keeps_identifier))
-                {
+                if buf.get(..len).is_some_and(|reply| {
+                    echo.is_answered_by(
+                        reply,
+                        keeps_identifier,
+                        self.strict.then_some(&message[8..]),
+                    )
+                }) {
                     return Ok(());
                 }
             }
@@ -172,8 +187,32 @@ impl Sockets {
     }
 
     fn route(&self, socket: &Socket, opts: &SockOpts, dest: IpAddr) -> io::Result<()> {
-        self.held.guard(&*self.platform, raw_socket_of(socket));
-        if let Some((name, index)) = self.resolve_interface(opts, dest)? {
+        if self.strict {
+            if !self.platform.protect(raw_socket_of(socket)) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "underlay protect refused",
+                ));
+            }
+            if !dest.is_loopback() {
+                if !is_global_unicast(dest.to_canonical()) {
+                    return Err(io_error("invalid underlay destination"));
+                }
+                if !self.protected_by_vpn {
+                    let link = self
+                        .platform
+                        .interface_for(dest)
+                        .filter(concord_platform::physical_link)
+                        .ok_or_else(|| io_error("no verified physical route"))?;
+                    bind_to_interface(socket, &link.name, link.index, dest.is_ipv6())?;
+                }
+            }
+        } else {
+            self.held.guard(&*self.platform, raw_socket_of(socket));
+        }
+        if !self.strict
+            && let Some((name, index)) = self.resolve_interface(opts, dest)?
+        {
             bind_to_interface(socket, &name, index, dest.is_ipv6())?;
         }
         if let Some(mark) = opts.routing_mark.filter(|mark| *mark != 0)
@@ -213,7 +252,11 @@ impl Sockets {
     }
 
     fn open_tcp(&self, target: SocketAddr, opts: &SockOpts) -> io::Result<(Socket, SocketAddr)> {
-        let target = self.ip4p(target);
+        let target = if self.strict {
+            target
+        } else {
+            self.ip4p(target)
+        };
         self.check_pressure()?;
         let socket = Self::new_tcp_socket(opts, domain_of(target.ip()))?;
         self.route(&socket, opts, target.ip())?;
@@ -242,7 +285,12 @@ impl EchoRequest {
     }
 
     /// An IPv4 reply may arrive with its IP header, as on macOS or from a raw socket.
-    fn is_answered_by(&self, reply: &[u8], identifier_kept: bool) -> bool {
+    fn is_answered_by(
+        &self,
+        reply: &[u8],
+        identifier_kept: bool,
+        challenge: Option<&[u8]>,
+    ) -> bool {
         let message = match reply.first() {
             Some(first) if !self.v6 && first >> 4 == 4 => {
                 reply.get(usize::from(first & 0x0f) * 4..)
@@ -255,6 +303,7 @@ impl EchoRequest {
         kind == if self.v6 { 129 } else { 0 }
             && u16::from_be_bytes([seq0, seq1]) == self.sequence
             && (!identifier_kept || u16::from_be_bytes([id0, id1]) == self.identifier)
+            && challenge.is_none_or(|nonce| message.and_then(|reply| reply.get(8..)) == Some(nonce))
     }
 }
 
@@ -466,20 +515,22 @@ mod tests {
     fn a_reply_must_answer_this_request() {
         let v4 = EchoRequest::parse(&echo_request(8, 9, 3), false).unwrap();
         let reply = [0u8, 0, 0, 0, 0, 9, 0, 3, 1];
-        assert!(v4.is_answered_by(&reply, true));
+        assert!(v4.is_answered_by(&reply, true, None));
+        assert!(v4.is_answered_by(&reply, true, Some(&[1])));
+        assert!(!v4.is_answered_by(&reply, true, Some(&[2])));
         let mut other_seq = reply;
         other_seq[7] = 4;
-        assert!(!v4.is_answered_by(&other_seq, true));
+        assert!(!v4.is_answered_by(&other_seq, true, None));
         let mut other_id = reply;
         other_id[5] = 8;
-        assert!(!v4.is_answered_by(&other_id, true));
-        assert!(v4.is_answered_by(&other_id, false));
+        assert!(!v4.is_answered_by(&other_id, true, None));
+        assert!(v4.is_answered_by(&other_id, false, None));
         let mut with_header = vec![0x45u8, 0, 0, 29, 0, 0, 0, 0, 64, 1, 0, 0, 127, 0, 0, 1];
         with_header.extend_from_slice(&[127, 0, 0, 1]);
         with_header.extend_from_slice(&reply);
-        assert!(v4.is_answered_by(&with_header, true));
+        assert!(v4.is_answered_by(&with_header, true, None));
         let request_itself = echo_request(8, 9, 3);
-        assert!(!v4.is_answered_by(&request_itself, true));
+        assert!(!v4.is_answered_by(&request_itself, true, None));
         assert!(EchoRequest::parse(&echo_request(128, 9, 3), false).is_none());
         assert!(EchoRequest::parse(&[8, 0, 0], false).is_none());
     }

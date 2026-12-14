@@ -411,6 +411,21 @@ pub struct DialEnv {
 }
 
 impl DialEnv {
+    pub fn reject_directory(&self, peer: &Address) -> io::Result<()> {
+        if self
+            .mesh
+            .as_deref()
+            .is_some_and(|m| m.directory().is_some())
+            && self.mesh_policy(peer).is_some()
+        {
+            return Err(crate::mesh::Refused::error(
+                io::ErrorKind::PermissionDenied,
+                "ordinary dialer cannot carry a directory destination",
+            ));
+        }
+        Ok(())
+    }
+
     /// The policy that carries `peer` when the joined network holds it: no socket of the
     /// device's own reaches it. `None` for every other peer, and when no network is joined.
     pub fn mesh_policy(&self, peer: &Address) -> Option<&'static str> {

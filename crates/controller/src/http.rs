@@ -108,6 +108,21 @@ fn same(a: &str, b: &str) -> bool {
 
 /// mihomo's `authentication`: a browser WebSocket cannot set headers, so it may
 /// pass the secret as `token`; everything else sends `Authorization: Bearer`.
+pub fn local_status_request(headers: &HeaderMap) -> bool {
+    !headers.contains_key(header::ORIGIN)
+        && headers
+            .get(header::HOST)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|host| host.parse::<http::uri::Authority>().ok())
+            .is_some_and(|host| {
+                let value = host.host().trim_matches(['[', ']']);
+                value.eq_ignore_ascii_case("localhost")
+                    || value
+                        .parse::<std::net::IpAddr>()
+                        .is_ok_and(|ip| ip.to_canonical().is_loopback())
+            })
+}
+
 pub fn authorized(secret: &str, headers: &HeaderMap, uri: &http::Uri) -> bool {
     if secret.is_empty() {
         return true;
@@ -493,5 +508,24 @@ mod tests {
             &mut actual,
         );
         assert!(!actual.headers().contains_key("access-control-allow-origin"));
+    }
+}
+
+#[cfg(test)]
+mod status_access_tests {
+    use super::*;
+    #[test]
+    fn only_a_local_non_browser_request_may_use_a_secretless_loopback_status_api() {
+        let mut h = HeaderMap::new();
+        assert!(!local_status_request(&h));
+        for address in ["localhost:9090", "127.0.0.1", "[::1]:12345"] {
+            h.insert(header::HOST, address.parse().unwrap());
+            assert!(local_status_request(&h));
+        }
+        h.insert(header::HOST, "elsewhere.test".parse().unwrap());
+        assert!(!local_status_request(&h));
+        h.insert(header::HOST, "localhost".parse().unwrap());
+        h.insert(header::ORIGIN, "http://elsewhere.test".parse().unwrap());
+        assert!(!local_status_request(&h));
     }
 }

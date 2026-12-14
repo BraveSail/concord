@@ -124,6 +124,7 @@ impl Engine {
         }
     }
 
+    #[cfg(feature = "upstream-mesh")]
     pub(super) async fn plan_mesh_for_setup(
         &self,
         mesh: Option<concord_mesh::TailscaleSpec>,
@@ -136,6 +137,7 @@ impl Engine {
         self.shared.mesh.prepare(goal).await
     }
 
+    #[cfg(feature = "upstream-mesh")]
     pub(super) fn apply_mesh(plan: concord_mesh::MeshPlan) {
         if let concord_mesh::Committed::AppliedWithFault(reason) = plan.apply() {
             tracing::error!("[Tailscale] mesh config committed, its node did not: {reason}");
@@ -166,6 +168,7 @@ impl Engine {
     pub(super) async fn start_admitted(&self, state: &Option<Applied>) {
         self.set_running(true);
         if let Some(applied) = state.as_ref() {
+            #[cfg(feature = "upstream-mesh")]
             if applied.mesh.is_some() {
                 let _ = self
                     .shared
@@ -179,6 +182,7 @@ impl Engine {
                     .reconcile(concord_mesh::ReconcileGoal::Clear)
                     .await;
             }
+            self.shared.directory.start().await;
             self.reconcile_listeners(applied).await;
             self.sync_watchdog(applied);
         }
@@ -212,7 +216,9 @@ impl Engine {
     /// The caller holds `state`.
     pub(super) async fn stop_admitted(&self) {
         self.watchdog.stop();
+        #[cfg(feature = "upstream-mesh")]
         self.shared.mesh.halt();
+        self.shared.directory.stop().await;
         self.set_running(false);
         self.listeners.stop_all(&self.own).await;
         self.faults.set_listeners(Vec::new());
@@ -222,6 +228,7 @@ impl Engine {
         }
         self.reset_resolver_connections();
         self.route.reset(self.is_running());
+        #[cfg(feature = "upstream-mesh")]
         self.shared.mesh.drained().await;
         self.lifecycle_changed();
     }

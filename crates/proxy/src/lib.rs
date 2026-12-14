@@ -41,6 +41,7 @@ mod uot;
 mod util;
 mod v2ray;
 mod vless;
+pub use vless::pair;
 mod vmess;
 mod wireguard;
 

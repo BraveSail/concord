@@ -31,6 +31,8 @@ pub(crate) struct Enhancer {
     pub mode: DnsMode,
     pub pool4: Option<Arc<FakeIpPool>>,
     pub pool6: Option<Arc<FakeIpPool>>,
+    pub directory4: Option<Arc<FakeIpPool>>,
+    pub directory6: Option<Arc<FakeIpPool>>,
     pub skipper: Option<Skipper>,
     pub fake_ttl: u32,
     pub mapping: Option<Mutex<Mapping>>,
@@ -44,6 +46,8 @@ impl Enhancer {
             mode: DnsMode::Normal,
             pool4: None,
             pool6: None,
+            directory4: None,
+            directory6: None,
             skipper: None,
             fake_ttl: 1,
             mapping: None,
@@ -109,6 +113,15 @@ impl Resolver {
     /// The server-side handler chain of mihomo: hosts, mesh, fake-ip, mapping, then
     /// the resolver.
     pub(crate) async fn serve(&self, req: &Message, initiator: Initiator) -> io::Result<Message> {
+        if let Some(directory) = self.directory()
+            && let Some(reply) = self.directory_answer(directory, req)
+        {
+            return Ok(reply);
+        }
+        let answer = self.serve_ordinary(req, initiator).await?;
+        self.ordinary_dns_reply(req, answer)
+    }
+    async fn serve_ordinary(&self, req: &Message, initiator: Initiator) -> io::Result<Message> {
         let asked = Asked::of(req)?;
         let query = asked.query();
         let hosted = self.enhancer.use_hosts && msg::is_ip_request(query);
@@ -119,6 +132,15 @@ impl Resolver {
         };
         if !hosted {
             return self.serve_past_hosts(&asked, &host, initiator).await;
+        }
+        if self
+            .directory()
+            .is_some_and(|d| self.hosts.protected_alias(&host, d))
+        {
+            return Err(concord_common::mesh::Refused::error(
+                io::ErrorKind::PermissionDenied,
+                "directory cannot be an ordinary hosts alias",
+            ));
         }
         if let Some(script) = self.hosts.script_for(&host) {
             // Boxed, as is the mesh below: neither should size the future of every query.
@@ -270,21 +292,74 @@ impl Resolver {
     }
 
     /// `None` for a record type fake-ip does not answer.
+    pub(crate) fn directory_answer(
+        &self,
+        directory: &dyn concord_common::mesh::DirectoryRoutes,
+        req: &Message,
+    ) -> Option<Message> {
+        let failed = || msg::error_reply(req, hickory_proto::op::ResponseCode::ServFail);
+        let (query, host, owner) = req.queries.iter().find_map(|query| {
+            let host = msg::query_domain(query);
+            directory.owner(&host).map(|owner| (query, host, owner))
+        })?;
+        let Ok(owner) = owner else {
+            return Some(failed());
+        };
+        if req.queries.len() != 1 {
+            return Some(failed());
+        }
+        let mut reply = msg::empty_answer(req);
+        let pool = match query.query_type {
+            RecordType::A => self
+                .enhancer
+                .pool4
+                .as_ref()
+                .or(self.enhancer.directory4.as_ref()),
+            RecordType::AAAA => self
+                .enhancer
+                .pool6
+                .as_ref()
+                .or(self.enhancer.directory6.as_ref()),
+            _ => return Some(reply),
+        };
+        let Some(pool) = pool else { return Some(reply) };
+        let ip = pool.lookup_if(&host, |addr| match directory.reverse(addr) {
+            None => true,
+            Some(Ok(old)) => concord_common::mesh::same_name(&old, &host),
+            Some(Err(_)) => false,
+        });
+        let Some(ip) = ip else { return Some(failed()) };
+        if directory.bind(ip, &host, &owner).is_err() {
+            return Some(failed());
+        }
+        reply.answers.push(match ip {
+            IpAddr::V4(ip) => msg::a_record(&query.name, 1, ip),
+            IpAddr::V6(ip) => msg::aaaa_record(&query.name, 1, ip),
+        });
+        Some(reply)
+    }
+
     fn fake_reply(&self, asked: &Asked<'_>, host: &str) -> Option<Message> {
         let en = &self.enhancer;
         let query = asked.query();
         let req = asked.message();
         let record = match query.query_type {
             RecordType::A => {
-                let Some(IpAddr::V4(ip)) = en.pool4.as_ref().and_then(|pool| pool.lookup(host))
-                else {
+                let Some(IpAddr::V4(ip)) = en.pool4.as_ref().and_then(|pool| {
+                    pool.lookup_if(host, |ip| {
+                        self.directory().is_none_or(|d| d.reverse(ip).is_none())
+                    })
+                }) else {
                     return Some(msg::empty_answer(req));
                 };
                 msg::a_record(&query.name, FAKE_RECORD_TTL, ip)
             }
             RecordType::AAAA => {
-                let Some(IpAddr::V6(ip)) = en.pool6.as_ref().and_then(|pool| pool.lookup(host))
-                else {
+                let Some(IpAddr::V6(ip)) = en.pool6.as_ref().and_then(|pool| {
+                    pool.lookup_if(host, |ip| {
+                        self.directory().is_none_or(|d| d.reverse(ip).is_none())
+                    })
+                }) else {
                     return Some(msg::empty_answer(req));
                 };
                 msg::aaaa_record(&query.name, FAKE_RECORD_TTL, ip)

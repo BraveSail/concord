@@ -599,3 +599,44 @@ async fn server_hello_paces_segments_and_flushes_before_each_gap() {
     }
     assert_eq!(*concord_common::sync::lock(&written), expected);
 }
+
+#[tokio::test]
+async fn directory_acceptor_restricts_application_frames_to_fixed_loopback_services() {
+    use crate::vless::{CMD_MUX, CMD_TCP, CMD_UDP, pair::Acceptor, request_header};
+    use concord_common::Address;
+    let (private, public) = x25519_pair(7);
+    let receiver = Acceptor::new(&format!("mlkem768x25519plus.native.600s.{private}")).unwrap();
+    let sender = Client::parse(&format!("mlkem768x25519plus.native.0rtt.{public}"))
+        .unwrap()
+        .unwrap();
+    for (command, flow, target, port, valid) in [
+        (CMD_TCP, None, "127.0.0.1", 22, true),
+        (CMD_UDP, None, "127.0.0.1", 53, true),
+        (CMD_MUX, None, "127.0.0.1", 22, false),
+        (CMD_UDP, None, "test.invalid", 53, false),
+        (CMD_TCP, None, "192.0.2.5", 443, false),
+        (CMD_TCP, None, "10.0.0.1", 80, false),
+        (CMD_TCP, Some("extra"), "127.0.0.1", 22, false),
+        (CMD_UDP, None, "127.0.0.1", 0, false),
+    ] {
+        let message = request_header(&[3; 16], flow, command, &Address::new(target, port)).unwrap();
+        let (a, b) = tokio::io::duplex(65536);
+        let send = async {
+            let mut client = sender.handshake(Box::new(a)).await.unwrap();
+            client.write_all(&message).await.unwrap();
+            client.flush().await.unwrap();
+            client
+        };
+        let (stream, answer) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            tokio::join!(send, receiver.accept(Box::new(b)))
+        })
+        .await
+        .unwrap();
+        assert_eq!(answer.is_ok(), valid, "{command} {target} {port}");
+        if let Ok((proof, service, _)) = answer {
+            assert_eq!(proof, [3; 16]);
+            assert_eq!(service.port(), port);
+        }
+        drop(stream);
+    }
+}

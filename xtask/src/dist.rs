@@ -1,7 +1,4 @@
-//! `xtask dist --target <triple> --out <dir>`: a release core for `<triple>` with the Tailscale
-//! library it pins, both put in `<dir>` with `dist.json` naming them and what they were built
-//! from. A host takes the manifest only from a run that succeeded: once the old one is removed,
-//! a run that fails before the new one is renamed into place leaves none.
+//! Publish a verified, self-contained core. A failed build must not leave a usable manifest.
 
 mod environment;
 mod inputs;
@@ -31,9 +28,6 @@ struct Options {
 #[derive(Debug)]
 struct Built {
     core: PathBuf,
-    library: PathBuf,
-    /// The hash the core was built to demand of the library.
-    pin: Option<String>,
     version: String,
     inputs: inputs::Inputs,
 }
@@ -149,8 +143,6 @@ fn build(options: &Options) -> Result<Built, String> {
         .map_err(|err| format!("collecting inputs: {err}"))?;
     Ok(Built {
         core: artifacts.core,
-        library: artifacts.library,
-        pin: artifacts.pin,
         version: artifacts.version,
         inputs,
     })
@@ -176,13 +168,11 @@ fn macos_sdk(target: &str) -> Result<Option<OsString>, String> {
 #[derive(Debug)]
 struct Artifacts {
     core: PathBuf,
-    library: PathBuf,
-    pin: Option<String>,
     version: String,
 }
 
 fn artifacts(messages: &str, manifest: &Path) -> Result<Artifacts, String> {
-    let (mut core, mut library) = (None, None);
+    let mut core = None;
     for line in messages.lines() {
         let Ok(message) = serde_json::from_str::<Value>(line) else {
             continue;
@@ -207,29 +197,16 @@ fn artifacts(messages: &str, manifest: &Path) -> Result<Artifacts, String> {
                     core = Some((PathBuf::from(path), version.to_string()));
                 }
             }
-            Some("build-script-executed") if id.contains("#concord-tsnet@") => {
-                let value = |name: &str| {
-                    let pairs = message["env"].as_array()?;
-                    let found = pairs.iter().find(|pair| pair[0] == name)?;
-                    found[1].as_str().map(str::to_string)
-                };
-                if let Some(file) = value("CONCORD_TSNET_LIBRARY") {
-                    let path = Path::new(&text(&message["out_dir"])).join(file);
-                    library = Some((path, value("CONCORD_TSNET_SHA256")));
-                }
+            Some("build-script-executed" | "compiler-artifact")
+                if id.contains("#concord-tsnet@") =>
+            {
+                return Err("directory builds must not depend on tsnet".into());
             }
             _ => {}
         }
     }
     let (core, version) = core.ok_or("cargo reported no core")?;
-    let (library, pin) = library.ok_or("cargo reported no Tailscale library")?;
-    let pin = pin.ok_or("the Tailscale build script reported no pin")?;
-    Ok(Artifacts {
-        core,
-        library,
-        pin: Some(pin).filter(|pin| !pin.is_empty()),
-        version,
-    })
+    Ok(Artifacts { core, version })
 }
 
 /// What dep-info lists, with what cargo reads besides: its configuration and the manifests of
@@ -325,39 +302,20 @@ fn publish(options: &Options, built: &Built) -> Result<(), String> {
         Ok::<_, String>((name.to_os_string(), bytes, hash))
     };
     let core = stage(&built.core)?;
-    let library = stage(&built.library)?;
-    match (android(&options.target), &built.pin) {
-        (true, Some(_)) => return Err("an Android build pins no library".to_string()),
-        (false, None) => return Err("the core does not pin the Tailscale library".to_string()),
-        (false, Some(pin)) if *pin != library.2 => {
-            return Err(format!(
-                "the core pins {pin}, not the library's {}",
-                library.2
-            ));
-        }
-        _ => {}
-    }
-    for (name, bytes, _) in [&core, &library] {
-        let destination = out.join(name);
-        let staged = staging.join(name);
-        // An unchanged file keeps its modification time, so the host sees nothing new.
-        if published(&destination, &staged, bytes) {
-            continue;
-        }
+    let destination = out.join(&core.0);
+    let staged = staging.join(&core.0);
+    if !published(&destination, &staged, &core.1) {
         fs::rename(&staged, &destination).map_err(at(&destination))?;
     }
 
     let name = |name: &OsStr| name.to_string_lossy().into_owned();
     let content = json!({
-        "schema": 1,
+        "schema": 2,
+        "mesh": "directory-v1",
         "target": options.target,
         "version": built.version,
         "core": { "file": name(&core.0), "sha256": core.2 },
-        "tsnet": {
-            "file": name(&library.0),
-            "sha256": library.2,
-            "pinned": built.pin.is_some(),
-        },
+        "libraries": [],
         "inputs": {
             "files": listed(&built.inputs.files)?,
             "directories": listed(&built.inputs.directories)?,
@@ -416,8 +374,6 @@ fn absent(result: io::Result<()>) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    const OTHER_PIN: &str = "d2fc4bcc4b1b24ee4ad6b4a35ac1e4d9d3d6a4b4a0a8b7a9c0fbd6b0a9c0a111";
-
     fn options(out: &Path, target: &str) -> Options {
         Options {
             target: target.to_string(),
@@ -427,16 +383,13 @@ mod tests {
         }
     }
 
-    fn built(dir: &Path, pin: Option<String>) -> Built {
+    fn built(dir: &Path) -> Built {
         fs::write(dir.join("concord"), "core").unwrap();
-        fs::write(dir.join("libconcord_tsnet.so"), "library").unwrap();
         let mut inputs = inputs::Inputs::default();
         inputs.files.insert(dir.join("main.rs"));
         inputs.directories.insert(dir.to_path_buf());
         Built {
             core: dir.join("concord"),
-            library: dir.join("libconcord_tsnet.so"),
-            pin,
             version: "0.1.0".to_string(),
             inputs,
         }
@@ -459,18 +412,19 @@ mod tests {
         let out = temp.path().join("out");
         fs::create_dir_all(&out).unwrap();
         let options = options(&out, "x86_64-unknown-linux-gnu");
-        let run = || publish(&options, &built(temp.path(), Some(hash("library"))));
+        let run = || publish(&options, &built(temp.path()));
         run().unwrap();
         let found = manifest(&out);
-        assert_eq!(found["schema"], 1);
+        assert_eq!(found["schema"], 2);
         assert_eq!(found["target"], "x86_64-unknown-linux-gnu");
         assert_eq!(found["version"], "0.1.0");
         assert_eq!(
             found["core"],
             json!({ "file": "concord", "sha256": hash("core") })
         );
-        assert_eq!(found["tsnet"]["sha256"], hash("library"));
-        assert_eq!(found["tsnet"]["pinned"], true);
+        assert_eq!(found["libraries"], json!([]));
+        assert_eq!(found["mesh"], "directory-v1");
+        assert!(found.get("tsnet").is_none());
         assert_eq!(
             found["inputs"]["directories"],
             json!([temp.path().to_str().unwrap()])
@@ -498,8 +452,7 @@ mod tests {
         let out = temp.path().join("out");
         fs::create_dir_all(&out).unwrap();
         let options = options(&out, "x86_64-unknown-linux-gnu");
-        let pin = Some(hash("library"));
-        let made = built(temp.path(), pin.clone());
+        let made = built(temp.path());
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         let set = |path: &Path, bits| {
             fs::set_permissions(path, fs::Permissions::from_mode(bits)).unwrap();
@@ -546,7 +499,7 @@ mod tests {
         let out = temp.path().join("out");
         fs::create_dir_all(&out).unwrap();
         let options = options(&out, "x86_64-unknown-linux-gnu");
-        let made = built(temp.path(), Some(hash("library")));
+        let made = built(temp.path());
         match std::os::windows::fs::symlink_file(&made.core, out.join("concord")) {
             Ok(()) => {}
             Err(err) if err.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD) => {
@@ -567,23 +520,11 @@ mod tests {
     }
 
     #[test]
-    fn a_pin_that_does_not_fit_the_target_is_refused() {
-        let temp = tempfile::tempdir().unwrap();
-        let out = temp.path().join("out");
-        fs::create_dir_all(&out).unwrap();
-        let publish_to = |target: &str, pin: Option<String>| {
-            publish(&options(&out, target), &built(temp.path(), pin))
-        };
-        let library = Some(hash("library"));
-        publish_to("aarch64-apple-darwin", library.clone()).unwrap();
-        publish_to("armv7-linux-androideabi", None).unwrap();
-        assert_eq!(manifest(&out)["tsnet"]["pinned"], false);
-        for (target, pin) in [
-            ("aarch64-apple-darwin", Some(OTHER_PIN.to_string())),
-            ("aarch64-apple-darwin", None),
-            ("armv7-linux-androideabi", library),
-        ] {
-            assert!(publish_to(target, pin.clone()).is_err(), "{target} {pin:?}");
+    fn a_directory_build_rejects_an_indirect_tsnet_dependency() {
+        for reason in ["compiler-artifact", "build-script-executed"] {
+            let msg = json!({"reason":reason,"package_id": "path+file:///w/crates/tsnet#concord-tsnet@0.1.0"});
+            let error = artifacts(&msg.to_string(), Path::new("Cargo.toml")).unwrap_err();
+            assert!(error.contains("tsnet"));
         }
     }
 
@@ -603,19 +544,8 @@ mod tests {
     }
 
     #[test]
-    fn the_core_and_library_are_taken_from_cargo_messages() {
+    fn the_core_is_taken_from_cargo_messages() {
         let message = |value: Value| value.to_string();
-        let script = |pin: &str| {
-            message(json!({
-                "reason": "build-script-executed",
-                "package_id": "path+file:///w/crates/tsnet#concord-tsnet@0.1.0",
-                "out_dir": "/t/build/tsnet/out",
-                "env": [
-                    ["CONCORD_TSNET_LIBRARY", "libconcord_tsnet.so"],
-                    ["CONCORD_TSNET_SHA256", pin],
-                ],
-            }))
-        };
         let core = message(json!({
             "reason": "compiler-artifact",
             "package_id": "path+file:///w/bins/android#concord-android@0.2.0",
@@ -625,22 +555,9 @@ mod tests {
             "executable": null,
         }));
         let manifest = Path::new("/w/bins/android/Cargo.toml");
-        let found = artifacts(&[script(""), core.clone()].join("\n"), manifest).unwrap();
+        let found = artifacts(&core, manifest).unwrap();
         assert_eq!(found.core, Path::new("/t/release/libconcord.so"));
-        assert_eq!(
-            found.library,
-            Path::new("/t/build/tsnet/out/libconcord_tsnet.so")
-        );
-        assert_eq!((found.version.as_str(), found.pin), ("0.2.0", None));
-        let pinned = artifacts(&[script("ab12"), core.clone()].join("\n"), manifest).unwrap();
-        assert_eq!(pinned.pin.as_deref(), Some("ab12"));
-        let silent = json!({
-            "reason": "build-script-executed",
-            "package_id": "path+file:///w/crates/tsnet#concord-tsnet@0.1.0",
-            "out_dir": "/t/build/tsnet/out",
-            "env": [["CONCORD_TSNET_LIBRARY", "libconcord_tsnet.so"]],
-        });
-        assert!(artifacts(&[silent.to_string(), core].join("\n"), manifest).is_err());
+        assert_eq!(found.version, "0.2.0");
         assert!(artifacts("", manifest).is_err());
     }
 

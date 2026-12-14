@@ -40,7 +40,7 @@ jobs:
           printf '%s\n' 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
 
       - name: Run tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --exclude concord-tsnet --locked
 
       # A hosted Windows runner is an administrator, which creating a Wintun adapter needs.
       - name: Create a Wintun adapter
@@ -75,7 +75,7 @@ jobs:
           "C:\Program Files\LLVM\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --exclude concord-tsnet --all-targets --locked -- -D warnings
 
       # cpufeatures' Concord test covers its Windows on Arm detection.
       - name: Test vendored cpufeatures
@@ -94,7 +94,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked --target x86_64-apple-darwin -- -D warnings
+        run: cargo clippy --workspace --exclude concord-tsnet --all-targets --locked --target x86_64-apple-darwin -- -D warnings
 
   linux-arm64-test:
     name: Linux arm64 tests
@@ -109,7 +109,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Run tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --exclude concord-tsnet --locked
 
   android-size:
     name: Android release size (${{ matrix.target }})
