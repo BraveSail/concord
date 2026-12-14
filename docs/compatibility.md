@@ -488,7 +488,11 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
 - **Snell connection reuse:** `reuse` selects CONNECT_V2 and its zero-chunk end marker, but Concord does not pool
   Snell connections; each dial opens a new connection. This also applies to Snell v4/v5.
 - **TUN:** ICMP echo is forwarded from an unprivileged ICMP socket on Unix and a raw ICMP socket on Windows; only echo
-  replies come back, so `traceroute` through the TUN shows no hops. On Linux the TUN uses offload whenever
+  replies come back, so `traceroute` through the TUN shows no hops. In the directory build an ordinary fake-IP
+  echo resolves the original name in the requested address family. The echo goes directly to that address,
+  exposing the physical egress address even when TCP uses a proxy. The stack replies from the fake IP only
+  after a real response. A missing or changed mapping, a failed lookup, or a timeout produces no synthetic success.
+  Directory names retain their own authorized endpoint checks. On Linux the TUN uses offload whenever
   the device supports it, whatever `tun.gso` says (mihomo uses it only with `gso: true`); `gso: false` is noted at `info`
   that offload stays on. Other platforms have no offload in either core. `tun.congestion-controller` takes `cubic`
   (the default), `reno` and `bbr`; `bbr` is BBR v1 with pacing, ported from sing-tun's Go stack as that ports Linux

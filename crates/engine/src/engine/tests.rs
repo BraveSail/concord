@@ -384,7 +384,7 @@ async fn shutdown_leaves_no_task_of_a_live_flow_a_resolver_or_a_group_running() 
 }
 
 /// An engine started from `config` plus a free mixed port, with its listeners up.
-pub(super) async fn running(config: &str) -> (Arc<Engine>, u16, tempfile::TempDir) {
+pub(crate) async fn running(config: &str) -> (Arc<Engine>, u16, tempfile::TempDir) {
     running_as(bare_engine(), config).await
 }
 

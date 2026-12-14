@@ -8,8 +8,12 @@ use concord_common::{
     BoxStream, FlowHandler, FlowMeta, IcmpAnswer, Initiator, Origin, SockOpts, Tasks, UdpFlow,
     UdpPayload, UdpReply,
 };
+#[cfg(any(unix, windows))]
+use concord_common::{Host, HostResolver, IpVersion};
 use concord_config::net::IpCidr;
 use concord_config::tun::TunConfig;
+#[cfg(any(unix, windows))]
+use concord_dns::Resolver;
 use concord_net::Sockets;
 use concord_platform::Platform;
 #[cfg(unix)]
@@ -74,16 +78,17 @@ impl DnsHijack for TunnelDns {
     }
 }
 
+#[cfg(all(test, any(unix, windows)))]
+mod icmp_tests;
+
 const PING_WAIT: Duration = Duration::from_secs(10);
 
-/// The tunnel's flows, and the echo requests it cannot see: a request goes to its
-/// destination directly and is answered when the destination answers. One for a fake-ip
-/// or an address of the device itself is answered by the stack, as mihomo does.
+/// Fake-IP echo needs a real reply before the stack can translate the source back.
 struct TunFlows {
     tunnel: Tunnel,
     tasks: Tasks,
     sockets: Arc<Sockets>,
-    device: IpCidrSet,
+    device: Arc<IpCidrSet>,
 }
 
 fn device_set(prefixes: impl IntoIterator<Item = Prefix>) -> IpCidrSet {
@@ -91,6 +96,90 @@ fn device_set(prefixes: impl IntoIterator<Item = Prefix>) -> IpCidrSet {
         .into_iter()
         .map(|prefix| (prefix.addr(), prefix.len()))
         .collect()
+}
+
+#[cfg(any(unix, windows))]
+struct MappedEcho {
+    host: Host,
+    address: IpAddr,
+    dns: Arc<Resolver>,
+    tunnel: Tunnel,
+    device: Arc<IpCidrSet>,
+}
+
+#[cfg(any(unix, windows))]
+impl MappedEcho {
+    fn ensure_current(&self, target: IpAddr) -> std::io::Result<()> {
+        if !self
+            .tunnel
+            .runtime()
+            .is_some_and(|r| Arc::ptr_eq(&r.dns, &self.dns))
+            || self.dns.fake_ip_reverse(self.address).as_ref() != Some(&self.host)
+            || self.dns.directory().is_some_and(|d| {
+                d.owner(&self.host).is_some()
+                    || d.reverse(self.address).is_some()
+                    || d.reverse(target).is_some()
+            })
+        {
+            return Err(std::io::Error::other("ICMP mapping changed"));
+        }
+        Ok(())
+    }
+
+    async fn resolve(&self) -> std::io::Result<IpAddr> {
+        self.ensure_current(self.address)?;
+        let family = if self.address.is_ipv4() {
+            IpVersion::Ipv4
+        } else {
+            IpVersion::Ipv6
+        };
+        let resolved = self.dns.lookup(&self.host, family, Initiator::App).await?;
+        let target = resolved
+            .first(family)
+            .ok_or(std::io::ErrorKind::NotFound)?
+            .to_canonical();
+        if target.is_ipv4() != self.address.is_ipv4()
+            || self.dns.is_fake_ip(target)
+            || self.dns.is_fake_broadcast_ip(target)
+            || self.device.contains(target)
+            || target.is_unspecified()
+            || target.is_multicast()
+            || matches!(target, IpAddr::V4(v4) if v4.is_broadcast())
+        {
+            return Err(std::io::Error::other("invalid ICMP destination"));
+        }
+        self.ensure_current(target)?;
+        Ok(target)
+    }
+}
+
+// A raw ping socket also sees the physical reply. Give it a distinct identifier
+// so only the reply translated by the TUN can satisfy the application's request.
+#[cfg(any(unix, windows))]
+fn physical_echo(request: &[u8]) -> Option<Vec<u8>> {
+    let [kind @ (8 | 128), 0, c0, c1, i0, i1, _, _, ..] = *request else {
+        return None;
+    };
+    let original = u16::from_be_bytes([i0, i1]);
+    let mut id = rand::random::<u16>();
+    if id == original {
+        id ^= 0x8000;
+    }
+    let mut wire = request.to_vec();
+    wire[4..6].copy_from_slice(&id.to_be_bytes());
+    let checksum = if kind == 8 {
+        // RFC 1624, equation 3. ICMPv6 relies on the physical socket's pseudo-header.
+        let mut sum =
+            u32::from(!u16::from_be_bytes([c0, c1])) + u32::from(!original) + u32::from(id);
+        while sum > u32::from(u16::MAX) {
+            sum = (sum & 0xffff) + (sum >> 16);
+        }
+        !u16::try_from(sum).ok()?
+    } else {
+        0
+    };
+    wire[2..4].copy_from_slice(&checksum.to_be_bytes());
+    Some(wire)
 }
 
 impl FlowHandler for TunFlows {
@@ -107,15 +196,17 @@ impl FlowHandler for TunFlows {
     }
 
     fn protected_icmp(&self, dst: IpAddr) -> bool {
-        self.tunnel
-            .runtime()
-            .is_some_and(|r| r.dns.directory().is_some_and(|d| d.reverse(dst).is_some()))
+        self.tunnel.runtime().is_none_or(|r| {
+            r.dns.is_fake_ip(dst) || r.dns.directory().is_some_and(|d| d.reverse(dst).is_some())
+        })
     }
 
     #[cfg(any(unix, windows))]
     fn handle_icmp(&self, dst: IpAddr, message: &[u8], answer: IcmpAnswer) -> bool {
-        if let Some(runtime) = self.tunnel.runtime()
-            && let Some(mesh) = runtime.mesh.clone()
+        let Some(runtime) = self.tunnel.runtime() else {
+            return true;
+        };
+        if let Some(mesh) = runtime.mesh.clone()
             && let Some(owner) = mesh.directory().and_then(|d| d.reverse(dst))
         {
             if let Ok(host) = owner {
@@ -130,22 +221,44 @@ impl FlowHandler for TunFlows {
             }
             return true;
         }
-        let fake = self
-            .tunnel
-            .runtime()
-            .is_none_or(|runtime| runtime.dns.is_fake_ip(dst));
-        if fake || self.device.contains(dst) {
+        let mapped = if runtime.dns.is_fake_ip(dst) {
+            let Some(host) = runtime.dns.fake_ip_reverse(dst) else {
+                return true;
+            };
+            Some(MappedEcho {
+                host,
+                address: dst,
+                dns: runtime.dns.clone(),
+                tunnel: self.tunnel.clone(),
+                device: self.device.clone(),
+            })
+        } else if self.device.contains(dst) {
             return false;
-        }
+        } else {
+            None
+        };
         let sockets = Arc::clone(&self.sockets);
-        let message = message.to_vec();
+        let Some(message) = physical_echo(message) else {
+            return true;
+        };
         self.tasks.spawn(async move {
-            match sockets
-                .ping(dst, &message, &SockOpts::default(), PING_WAIT)
-                .await
-            {
-                Ok(()) => answer(),
-                Err(err) => tracing::debug!("[ICMP] {dst} did not answer: {err}"),
+            let probe = async {
+                let target = match &mapped {
+                    Some(route) => route.resolve().await?,
+                    None => dst,
+                };
+                sockets
+                    .ping(target, &message, &SockOpts::default(), PING_WAIT)
+                    .await?;
+                if let Some(route) = &mapped {
+                    route.ensure_current(target)?;
+                }
+                std::io::Result::Ok(())
+            };
+            match tokio::time::timeout(PING_WAIT, probe).await {
+                Ok(Ok(())) => answer(),
+                Ok(Err(err)) => tracing::debug!("[ICMP] {dst} did not answer: {err}"),
+                Err(_) => tracing::debug!("[ICMP] {dst} timed out"),
             }
         });
         true
@@ -278,13 +391,13 @@ pub(crate) fn start_runner(
         tunnel: tunnel.clone(),
         tasks: tasks.clone(),
         sockets: Arc::clone(sockets),
-        device: device_set(
+        device: Arc::new(device_set(
             options
                 .inet4_address
                 .iter()
                 .chain(&options.inet6_address)
                 .copied(),
-        ),
+        )),
     });
     TunRunner::start(
         options,
